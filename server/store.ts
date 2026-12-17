@@ -247,6 +247,7 @@ export class BrainStore {
     const notes=await this.scan(),c=this.connections().find(c=>c.id===id);if(!c)throw Error('Suggestion not found');
     if(c.operationId){const previous=this.operationRecord(c.operationId);if(previous?.status==='applied'){c.status='accepted';this.saveConnection(c);return c;}}
     if(c.status!=='proposed')return c;
+    if(action==='accept'&&this.writeMode==='inbox-first'&&!isCaptureInbox(c.source))throw Error('Stage permanent connection edits in 00 Inbox/ before promoting');
     c.reviewedBy=actor;c.reviewedAt=new Date().toISOString();
     if(action==='dismiss'){c.status='dismissed';this.saveConnection(c);return c;}
     const source=notes.find(n=>n.path===c.source)!,target=notes.find(n=>n.path===c.target)!;
@@ -317,7 +318,7 @@ export class BrainStore {
       if(current!==file.before&&(!undo.started||current!==file.after)){op.status='needs_attention';op.reason='Undo would overwrite a later edit or reused path: '+file.path;return finish();}
       if([file.before,file.after].some(text=>text!==null&&parseNote(file.path,text,op.at).assessmentAllowed===false)){op.status='needs_attention';op.reason='Undo content is outside the hosted privacy scope';return finish();}
     }
-    const affected=undoLinkChanges(notes,undo.files,original.promotion&&original.promotion.destinationBefore===undefined?{from:original.path,to:original.promotion.sourcePath}:undefined);
+    const affected=undoLinkChanges(notes,undo.files,original.promotion?{from:original.path,to:original.promotion.sourcePath,retainsFrom:original.promotion.destinationBefore!==undefined}:undefined);
     if(affected.length){op.status='needs_attention';op.reason='Undo would change resolved links; review: '+affected.slice(0,10).join(', ');return finish();}
     undo.started=true;op.status='pending';op.reason='Undo journaled';finish();
     try{
