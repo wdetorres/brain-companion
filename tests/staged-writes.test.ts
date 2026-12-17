@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,rm,readFile,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {BrainStore} from '../server/store.ts';
+
+const sources=[{title:'Synthetic decision',uri:'urn:test:staged',observedAt:'2026-12-17T00:00:00Z',excerpt:'The new plan is confirmed.'}];
+const stage={path:'00 Inbox/Synthetic change.md',markdown:'# Synthetic change\nThe new plan is confirmed.',sources,expectedRevision:null,idempotencyKey:'stage-change'};
+async function fixture(t:any) {
+ const root=await mkdtemp(join(tmpdir(),'staged-writes-')),vault=join(root,'vault');
+ await mkdir(join(vault,'01 Projects'),{recursive:true});
+ const store=new BrainStore({vault,data:join(root,'state'),writeMode:'inbox-first',judge:async()=>{throw Error('Jev unavailable');}});
+ t.after(async()=>{store.close();await rm(root,{recursive:true,force:true});});
+ return {store,vault};
+}
+async function capture(store:BrainStore) {
+ const staged=await store.remember(stage,'Grok');assert.equal(staged.status,'applied');
+ assert.equal((await store.remember(stage,'Grok')).id,staged.id);
+ const item=(await store.listWork({kind:'inbox'}))[0];assert.equal(item.path,stage.path);
+ return {...stage,path:'01 Projects/Plan.md',sourcePath:stage.path,expectedRevision:staged.revision!,idempotencyKey:'file-change'};
+}
+test('inbox-first permits two cloud writes without Jev, but not direct or substituted content',async t=>{
+ const {store,vault}=await fixture(t);
+ assert.equal((await store.status()).writeMode,'inbox-first');
+ await assert.rejects(store.remember({...stage,path:'01 Projects/Plan.md'},'Grok'),/Inbox/);
+ const input=await capture(store);
+ await assert.rejects(store.promote({...input,markdown:'# Unstaged',idempotencyKey:'unstaged-content'},'Another agent'),/staged/i);
+ const done=await store.promote(input,'Another agent');assert.equal(done.status,'applied');
+ assert.equal(await readFile(join(vault,input.path),'utf8'),stage.markdown);
+ await assert.rejects(readFile(join(vault,stage.path)),{code:'ENOENT'});
+ assert.equal((await store.promote(input,'Another agent')).id,done.id);
+});
+test('inbox-first promotion can update a permanent note only at its verified revision and can undo',async t=>{
+ const {store,vault}=await fixture(t);
+ const target=join(vault,'01 Projects/Plan.md'),old='# Original plan';
+ await writeFile(target,old);
+ const prior=await store.inspect('01 Projects/Plan.md'),input=await capture(store);
+ await assert.rejects(store.promote(input,'Another agent'),/destination/i);
+ const stale=await store.promote({...input,expectedDestinationRevision:'stale',idempotencyKey:'stale-dest-key'},'Another agent');
+ assert.equal(stale.status,'needs_attention');assert.equal(await readFile(target,'utf8'),old);
+ const done=await store.promote({...input,expectedDestinationRevision:prior.revision},'Another agent');
+ assert.equal(done.status,'applied');assert.equal(await readFile(target,'utf8'),stage.markdown);
+ const undo=await store.undoMemory({operationId:done.id,expectedRevision:done.revision!,reason:'Owner requested reversal',idempotencyKey:'undo-staged-change'},'Owner');
+ assert.equal(undo.status,'applied');assert.equal(await readFile(target,'utf8'),old);
+ assert.equal(await readFile(join(vault,stage.path),'utf8'),stage.markdown);
+});
+test('inbox-first does not widen hosted privacy or accept a restricted destination',async t=>{
+ const {store,vault}=await fixture(t);
+ const blocked=await store.remember({...stage,markdown:'---\ncontains_client_data: true\n---\n# Synthetic',idempotencyKey:'stage-sensitive'},'Grok');
+ assert.equal(blocked.status,'needs_attention');
+ const input=await capture(store);
+ await writeFile(join(vault,input.path),'---\nsensitivity: private\n---\n# Synthetic private');
+ const current=await store.inspect(input.path);
+ const held=await store.promote({...input,expectedDestinationRevision:current.revision},'Another agent');
+ assert.equal(held.status,'needs_attention');assert.match(held.reason,/privacy|excluded/i);
+ assert.equal(await readFile(join(vault,stage.path),'utf8'),stage.markdown);
+});
+test('two MCP identities can stage then promote with no mandatory assessment or intermediary write',async t=>{
+ const {store}=await fixture(t);
+ const {createMemoryMcp}=await import('../server/mcp.ts');
+ const clients=[createMemoryMcp(store,'Grok'),createMemoryMcp(store,'Another agent')];
+ async function call(i:number,name:string,args:object){
+   const response=await clients[i].fetch(new Request('https://brain.test/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}));
+   const text=await response.text(),r=JSON.parse(text.startsWith('event:')||text.startsWith('data:')?text.split('\n').find(l=>l.startsWith('data:'))!.slice(5):text);
+   assert.ok(!r.error&&!r.result?.isError,JSON.stringify(r));
+   return JSON.parse(r.result.content[0].text);
+ }
+ const staged=await call(0,'remember',stage);assert.equal(staged.status,'applied');
+ const filed=await call(1,'promote',{...stage,path:'01 Projects/Plan.md',sourcePath:stage.path,expectedRevision:staged.revision,idempotencyKey:'cross-client-promote'});
+ assert.equal(filed.status,'applied');assert.equal(filed.actor,'Another agent');
+});

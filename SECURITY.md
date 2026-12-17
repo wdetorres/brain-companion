@@ -26,6 +26,8 @@ Canonical frontmatter keys are `sensitivity`, `portability`, `scope`, and `conta
 
 Unlabeled notes remain eligible by default, so classify the server vault before enabling Jev. Exclusion is **not a client read-access control**: an authorized agent can still inspect these notes and its own provider may receive them. Keep restricted material out of any instance whose clients are not permitted to receive it.
 
+With `BRAIN_WRITE_MODE=inbox-first`, ordinary capture writes can only target `00 Inbox/`. An authenticated client may then promote the exact staged content without Jev. Permanent updates require the existing revision. This does not change who can read the vault or expand what the hosted capture policy permits.
+
 Enabled commits do not consult a model. Privacy routing, protected paths, expected revisions, and exact retry checks remain enforced. Agents are responsible for truthful source verification and permitted changes. Jev advice and scores are not proof or permission.
 
 ## Operate safely
