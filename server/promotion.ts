@@ -27,14 +27,21 @@ export function promotionLinkChanges(notes:Note[],source:Note,destination:Note):
   for(const raw of rawLinks(source.body)){const target=oldResolve(source.path,raw);if(target&&!targets.has(target===source.path?destination.path:target))affected.add(source.path);}
   return [...affected];
 }
-export function undoLinkChanges(notes:Note[],files:FileChange[],move?:{from:string;to:string}):string[]{
+export function undoLinkChanges(notes:Note[],files:FileChange[],move?:{from:string;to:string;retainsFrom?:boolean}):string[]{
   const unaffected=notes.filter(n=>!files.some(f=>f.path===n.path));
   const before=[...unaffected,...files.filter(f=>f.before!==null).map(f=>parseNote(f.path,f.before!,''))];
   const after=[...unaffected,...files.filter(f=>f.after!==null).map(f=>parseNote(f.path,f.after!,''))];
-  if(move)return promotionLinkChanges(before,before.find(n=>n.path===move.from)!,after.find(n=>n.path===move.to)!);
+  if(move&&!move.retainsFrom)return promotionLinkChanges(before,before.find(n=>n.path===move.from)!,after.find(n=>n.path===move.to)!);
   const oldResolve=createNoteResolver(before),newResolve=createNoteResolver(after),affected=new Set<string>();
   for(const n of unaffected)for(const raw of rawLinks(n.body)){
     const old=oldResolve(n.path,raw);if(old&&newResolve(n.path,raw)!==old)affected.add(n.path);
+  }
+  if(move?.retainsFrom){
+    const restored=after.find(n=>n.path===move.to);
+    if(restored)for(const raw of rawLinks(restored.body)){
+      const old=oldResolve(move.from,raw);
+      if(newResolve(move.to,raw)!==old)affected.add(move.to);
+    }
   }
   return [...affected];
 }

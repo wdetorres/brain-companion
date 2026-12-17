@@ -15,6 +15,9 @@ export function visibleGraph(notes:Note[],folder:string,system:boolean,focus?:st
  const neighbors=new Set(focus?[focus,...(notes.find(n=>n.path===focus)?.links||[]),...notes.filter(n=>n.links.includes(focus)).map(n=>n.path)]:[]);
  return notes.filter(n=>(system||!['system','inbox'].includes(n.folder))&&(folder==='all'||n.folder===folder)&&(!focus||neighbors.has(n.path))).slice(0,200);
 }
+export function operationChanges(op:Operation){
+ return op.undo?.files??[{path:op.path,before:op.promotion?.destinationBefore??op.before,after:op.proposed}];
+}
 export type DiffLine={kind:'same'|'add'|'remove';text:string};
 export function diffLines(before:string,after:string):DiffLine[]{
  const a=before.split('\n'),b=after.split('\n');

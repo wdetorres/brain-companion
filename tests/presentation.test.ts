@@ -57,3 +57,8 @@ test('recent notes use valid modification dates, keep stable ties and do not mut
  assert.deepEqual(notes, original);
  assert.deepEqual(presentation.recentNotes([]), []);
 });
+
+test('promotion diff shows the prior permanent Markdown, not the identical staged copy',()=>{
+ const op={...demoOperations[0],before:'# Updated',proposed:'# Updated',promotion:{sourcePath:'00 Inbox/Plan.md',sourceRevision:'revision',destinationBefore:'# Old'}};
+ assert.deepEqual(presentation.operationChanges(op),[{path:op.path,before:'# Old',after:'# Updated'}]);
+});

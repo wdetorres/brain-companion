@@ -70,3 +70,30 @@ test('two MCP identities can stage then promote with no mandatory assessment or 
  const filed=await call(1,'promote',{...stage,path:'01 Projects/Plan.md',sourcePath:stage.path,expectedRevision:staged.revision,idempotencyKey:'cross-client-promote'});
  assert.equal(filed.status,'applied');assert.equal(filed.actor,'Another agent');
 });
+
+test('inbox-first cannot apply a suggested connection directly to a permanent note',async t=>{
+ const {store,vault}=await fixture(t);
+ await writeFile(join(vault,'01 Projects/Plan.md'),'# Plan');
+ await writeFile(join(vault,'01 Projects/Guide.md'),'# Guide');
+ const a=await store.inspect('01 Projects/Plan.md'),b=await store.inspect('01 Projects/Guide.md');
+ const c={id:'test-connection',source:a.path,target:b.path,sourceRevision:a.revision,targetRevision:b.revision,status:'proposed'};
+ store.db.prepare('INSERT INTO connections VALUES(?,?)').run(c.id,JSON.stringify(c));
+ await assert.rejects(store.reviewConnection(c.id,'accept','Another agent'),/Inbox/);
+ assert.equal(await readFile(join(vault,a.path),'utf8'),'# Plan');
+ assert.equal((await store.reviewConnection(c.id,'dismiss','Another agent')).status,'dismissed');
+});
+
+test('undoing an update cannot restore an Inbox source with a newly shadowed reference',async t=>{
+ const {store,vault}=await fixture(t);
+ await writeFile(join(vault,'Reference.md'),'# Reference');
+ await writeFile(join(vault,'01 Projects/Plan.md'),'# Plan');
+ const existing=await store.inspect('01 Projects/Plan.md');
+ const updated={...stage,markdown:stage.markdown+'\n\n[[Reference]]'};
+ const staged=await store.remember(updated,'Grok');
+ const filed=await store.promote({...updated,path:existing.path,sourcePath:updated.path,expectedRevision:staged.revision!,expectedDestinationRevision:existing.revision,idempotencyKey:'promote-link-check'},'Another agent');
+ assert.equal(filed.status,'applied');
+ await writeFile(join(vault,'00 Inbox/Reference.md'),'# Different reference');
+ const undone=await store.undoMemory({operationId:filed.id,expectedRevision:filed.revision!,reason:'Owner requested undo',idempotencyKey:'undo-shadowed-ref'},'Owner');
+ assert.equal(undone.status,'needs_attention');assert.match(undone.reason,/links/);
+ assert.equal(await readFile(join(vault,existing.path),'utf8'),updated.markdown);
+});
