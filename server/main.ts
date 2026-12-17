@@ -22,7 +22,9 @@ const authDb = live ? new DatabaseSync(resolve(statePath,'auth.sqlite')) : undef
 const auth = authSettings && authDb ? await createAuthService(authDb, authSettings) : undefined;
 const accepted = (process.env.AUTO_ACCEPT || '').split(',').filter(Boolean);
 if (accepted.some(v => !['new', 'update', 'promote'].includes(v))) throw Error('AUTO_ACCEPT supports only new,update,promote');
-const store = live ? new BrainStore({ vault: resolve(process.env.VAULT_PATH || 'data/vault'), data: resolve(process.env.STATE_PATH || 'data/state'), judge: createJevJudge(process.env.JEV_API_KEY || '', process.env.JEV_MODEL || 'jev-latest'), writeAssessor:createWriteAssessor(process.env.JEV_API_KEY,process.env.JEV_MODEL), recallJudge: createRecallJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), connectionJudge: createConnectionJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), accept: accepted }) : undefined;
+const writeMode=process.env.BRAIN_WRITE_MODE||'direct';
+if(writeMode!=='direct'&&writeMode!=='inbox-first')throw Error('BRAIN_WRITE_MODE supports only direct or inbox-first');
+const store = live ? new BrainStore({ vault: resolve(process.env.VAULT_PATH || 'data/vault'), data: resolve(process.env.STATE_PATH || 'data/state'), judge: createJevJudge(process.env.JEV_API_KEY || '', process.env.JEV_MODEL || 'jev-latest'), writeAssessor:createWriteAssessor(process.env.JEV_API_KEY,process.env.JEV_MODEL), recallJudge: createRecallJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), connectionJudge: createConnectionJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), accept: accepted,writeMode }) : undefined;
 const handle = store && auth ? createHandler(store, { auth, bridgeKey }) : async () => json({ error: 'The private brain service is not configured yet.' }, 503);
 const stopSync = store && process.env.SYNC_ENABLED === 'true' ? scheduleSync(store, Math.max(10000, Number(process.env.SYNC_INTERVAL_MS) || 30000)) : () => {};
 const dist = resolve('dist');

@@ -15,10 +15,10 @@ export async function createNoteFile(target:string,markdown:string){
   }finally{await unlink(temp).catch(()=>{});}
 }
 export function promotionLinkChanges(notes:Note[],source:Note,destination:Note):string[]{
-  const before=notes.filter(n=>n.path!==destination.path),after=[...before.filter(n=>n.path!==source.path),destination];
+  const before=notes,after=[...before.filter(n=>n.path!==source.path&&n.path!==destination.path),destination];
   const oldResolve=createNoteResolver(before),newResolve=createNoteResolver(after);const affected=new Set<string>();
   for(const n of before){
-    if(n.path===source.path)continue;
+    if(n.path===source.path||n.path===destination.path)continue;
     for(const raw of rawLinks(n.body)){
       const old=oldResolve(n.path,raw);if(old&&newResolve(n.path,raw)!==(old===source.path?destination.path:old))affected.add(n.path);
     }
