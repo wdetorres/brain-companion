@@ -2,16 +2,20 @@ import { z } from 'zod';
 import { createInterestStore } from './interest.ts';
 import { categories } from '../src/shared.ts';
 import { timingSafeEqual } from 'node:crypto';
+import { createSecurityGuard, type SecurityGuard } from './security-guard.ts';
 import { undoMemorySchema } from './store.ts';
 import { type AuthService, json } from './auth.ts';import{createMemoryMcp}from'./mcp.ts';import type{BrainStore}from'./store.ts';
-export function createHandler(store:BrainStore,config:{auth:AuthService;bridgeKey?:string}){
- const auth=config.auth,interest=createInterestStore(store.db);return async(req:Request):Promise<Response>=>{
+export function createHandler(store:BrainStore,config:{auth:AuthService;bridgeKey?:string;security?:SecurityGuard}){
+ const auth=config.auth,interest=createInterestStore(store.db),security=config.security??createSecurityGuard();
+ async function handle(req:Request):Promise<Response>{
   try{
    const url=new URL(req.url);if(url.pathname==='/healthz')return json({ok:true});
    if(config.bridgeKey){const key=req.headers.get('x-brain-bridge')||'';if(key.length!==config.bridgeKey.length||!timingSafeEqual(Buffer.from(key),Buffer.from(config.bridgeKey)))return json({error:'Forbidden'},403);}
    if(!config.bridgeKey)req.headers.delete('x-brain-client-ip');
    if(config.bridgeKey&&req.headers.has('x-brain-fetch-mode')){const mode=req.headers.get('x-brain-fetch-mode')!;if(mode)req.headers.set('sec-fetch-mode',mode);else req.headers.delete('sec-fetch-mode');req.headers.delete('x-brain-fetch-mode');}
    const origin=req.headers.get('origin');if(origin&&origin!==auth.origin)return json({error:'Origin not allowed'},403);
+   const retryAfter=security.retryAfter(url.pathname,req.method);
+   if(retryAfter)return json({error:'Too many registration requests'},429,{'Retry-After':String(retryAfter)});
    const authResponse=await auth.handle(req);if(authResponse)return authResponse;
    if(url.pathname==='/api/interest'&&req.method==='POST'){
     if(origin!==auth.origin)return json({error:'Origin not allowed'},403);
@@ -60,5 +64,6 @@ export function createHandler(store:BrainStore,config:{auth:AuthService;bridgeKe
    if(url.pathname==='/api/search')return json({notes:await store.search(url.searchParams.get('q')||'')});
    return json({error:'Not found'},404);
   }catch(error){if(new URL(req.url).pathname==='/api/consent')console.warn('Brain consent validation failed',{error:error instanceof Error?error.name:'unknown'});return json({error:'Request could not be completed'},400);}
- };
+ }
+ return async(req:Request)=>{const response=await handle(req);security.observe(new URL(req.url).pathname,response.status);return response;};
 }

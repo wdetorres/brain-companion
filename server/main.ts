@@ -9,6 +9,7 @@ import { createJevJudge, createRecallJudge, createConnectionJudge, createWriteAs
 import { createHandler } from './http.ts';
 import { json, createAuthService } from './auth.ts';
 import { scheduleSync } from './runtime.ts';
+import { createSecurityGuard } from './security-guard.ts';
 
 const port = Number(process.env.PORT || 3000);
 const origin = validateRuntimeConfig(process.env);
@@ -25,7 +26,9 @@ if (accepted.some(v => !['new', 'update', 'promote'].includes(v))) throw Error('
 const writeMode=process.env.BRAIN_WRITE_MODE||'direct';
 if(writeMode!=='direct'&&writeMode!=='inbox-first')throw Error('BRAIN_WRITE_MODE supports only direct or inbox-first');
 const store = live ? new BrainStore({ vault: resolve(process.env.VAULT_PATH || 'data/vault'), data: resolve(process.env.STATE_PATH || 'data/state'), judge: createJevJudge(process.env.JEV_API_KEY || '', process.env.JEV_MODEL || 'jev-latest'), writeAssessor:createWriteAssessor(process.env.JEV_API_KEY,process.env.JEV_MODEL), recallJudge: createRecallJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), connectionJudge: createConnectionJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), accept: accepted,writeMode }) : undefined;
-const handle = store && auth ? createHandler(store, { auth, bridgeKey }) : async () => json({ error: 'The private brain service is not configured yet.' }, 503);
+const security = createSecurityGuard({report: summary => console.info(JSON.stringify(summary))});
+const securityTimer = live ? setInterval(security.flush,60_000).unref() : undefined;
+const handle = store && auth ? createHandler(store, { auth, bridgeKey, security }) : async () => json({ error: 'The private brain service is not configured yet.' }, 503);
 const stopSync = store && process.env.SYNC_ENABLED === 'true' ? scheduleSync(store, Math.max(10000, Number(process.env.SYNC_INTERVAL_MS) || 30000)) : () => {};
 const dist = resolve('dist');
 const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
@@ -58,5 +61,5 @@ const server = createServer(async (req, res) => {
 server.requestTimeout = 30000;
 server.headersTimeout = 15000;
 server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`Brain listening on port ${port}; ${live ? 'private API enabled' : 'demo only at /demo'}`));
-function shutdown() { stopSync(); server.close(() => { if (store) void store.exclusive(async () => { store.close(); authDb?.close(); }); }); }
+function shutdown() { stopSync(); if(securityTimer)clearInterval(securityTimer); server.close(() => { security.flush(); if (store) void store.exclusive(async () => { store.close(); authDb?.close(); }); }); }
 process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
