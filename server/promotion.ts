@@ -40,7 +40,9 @@ export function undoLinkChanges(notes:Note[],files:FileChange[],move?:{from:stri
     const restored=after.find(n=>n.path===move.to);
     if(restored)for(const raw of rawLinks(restored.body)){
       const old=oldResolve(move.from,raw);
-      if(newResolve(move.to,raw)!==old)affected.add(move.to);
+      const next=newResolve(move.to,raw);
+      // Restored content can keep a self-reference or still link to the surviving note.
+      if(next!==old&&!(old===move.from&&next===move.to))affected.add(move.to);
     }
   }
   return [...affected];
