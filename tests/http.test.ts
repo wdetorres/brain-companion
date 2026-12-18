@@ -47,3 +47,17 @@ test('MCP SDK publishes the actual memory tools and serves a tool call',async t=
  const result=await call('tools/list');assert.deepEqual(result.result.tools.map((x:any)=>x.name).sort(),['assess_memory','brain_status','claim_work','finish_work','inspect','list_work','promote','recall','remember','review_connection','review_memory','search','suggest_connections','undo_memory']);
  const recall=await call('tools/call',{name:'recall',arguments:{query:'coffee'}});assert.equal(recall.result.isError,undefined);assert.ok(recall.result.content[0].text.includes('Keyword'));
 });
+
+test('public registration is throttled without throttling the token endpoint',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'brain-register-limit-'));
+ const store=new BrainStore({vault:join(dir,'vault'),data:join(dir,'state'),judge:async()=>{throw Error('unused')}});
+ t.after(async()=>{store.close();await rm(dir,{recursive:true,force:true});});
+ const {service:auth}=await fixture(t);
+ const handler=createHandler(store,{auth:{...auth,handle:async()=>new Response(null,{status:204})},bridgeKey:'synthetic-bridge'});
+ const call=(path:string)=>handler(new Request(origin+path,{method:'POST',headers:{'X-Brain-Bridge':'synthetic-bridge'}}));
+ for(let i=0;i<30;i++) assert.equal((await call('/api/auth/oauth2/register')).status,204);
+ const throttled=await call('/api/auth/oauth2/register');
+ assert.equal(throttled.status,429);
+ assert.ok(Number(throttled.headers.get('Retry-After'))>0);
+ assert.equal((await call('/api/auth/oauth2/token')).status,204);
+});
