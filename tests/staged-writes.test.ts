@@ -97,3 +97,19 @@ test('undoing an update cannot restore an Inbox source with a newly shadowed ref
  assert.equal(undone.status,'needs_attention');assert.match(undone.reason,/links/);
  assert.equal(await readFile(join(vault,existing.path),'utf8'),updated.markdown);
 });
+
+test('undoing a promoted update restores a heading link that follows the Inbox note',async t=>{
+ const {store,vault}=await fixture(t);
+ const path='01 Projects/Plan.md',original='# Original plan';
+ await writeFile(join(vault,path),original);
+ const current=await store.inspect(path);
+ const updated={...stage,path:'00 Inbox/Plan.md',markdown:'# Plan\n\n[[Plan#Details]]\n\n[[01 Projects/Plan#Details]]\n\n## Details\nConfirmed.'};
+ const staged=await store.remember(updated,'Grok');
+ assert.equal(staged.status,'applied');
+ const filed=await store.promote({...updated,path,sourcePath:updated.path,expectedRevision:staged.revision!,expectedDestinationRevision:current.revision,idempotencyKey:'promote-self-link'},'Another agent');
+ assert.equal(filed.status,'applied',filed.reason);
+ const undo=await store.undoMemory({operationId:filed.id,expectedRevision:filed.revision!,reason:'Owner requested undo',idempotencyKey:'undo-self-link'},'Owner');
+ assert.equal(undo.status,'applied',undo.reason);
+ assert.equal(await readFile(join(vault,path),'utf8'),original);
+ assert.equal(await readFile(join(vault,updated.path),'utf8'),updated.markdown);
+});
