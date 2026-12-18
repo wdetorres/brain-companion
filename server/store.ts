@@ -27,21 +27,24 @@ export class BrainStore {
   readonly index:NoteIndex;
   readonly work:WorkQueue;
   readonly writeMode:'direct'|'inbox-first';
+  readonly allowPrivatePersonalStorage:boolean;
+  private storageAllowed(note:Note|undefined){return note?.assessmentAllowed!==false||(this.allowPrivatePersonalStorage&&note.privatePersonalStorage===true);}
+  private storageTransitionAllowed(current:Note|undefined,proposed:Note){return this.storageAllowed(current)&&this.storageAllowed(proposed)&&(!current||!!current.privatePersonalStorage===!!proposed.privatePersonalStorage);}
   private recallJudge?:RecallJudge; private connectionJudge?:ConnectionJudge; private writeAssessor?:WriteAssessor;
   private recallCache = new Map<string, { at:number; result:RecallResult }>();
   private queue:Promise<unknown>=Promise.resolve(); private closed=false;
   private syncReady?:Promise<void>;
   private syncView?:{snapshot:BrainSnapshot;status:ReturnType<BrainStore['statusFrom']>};
   syncStatus='Not configured'; lastSync:string|null=null;
-  constructor(options:{vault:string;data:string;judge:Judge;accept?:string[];writeMode?:'direct'|'inbox-first';recallJudge?:RecallJudge;connectionJudge?:ConnectionJudge;writeAssessor?:WriteAssessor}) {
+  constructor(options:{vault:string;data:string;judge:Judge;accept?:string[];writeMode?:'direct'|'inbox-first';allowPrivatePersonalStorage?:boolean;recallJudge?:RecallJudge;connectionJudge?:ConnectionJudge;writeAssessor?:WriteAssessor}) {
     this.vault=resolve(options.vault); mkdirSync(this.vault,{recursive:true,mode:0o700});mkdirSync(options.data,{recursive:true,mode:0o700});chmodSync(options.data,0o700);
-    this.db=new DatabaseSync(resolve(options.data,'brain.sqlite'));this.judge=options.judge;this.writeMode=options.writeMode??'direct';this.accept=new Set(this.writeMode==='inbox-first'?['new','update','promote']:options.accept||[]);this.recallJudge=options.recallJudge;this.connectionJudge=options.connectionJudge;
+    this.db=new DatabaseSync(resolve(options.data,'brain.sqlite'));this.judge=options.judge;this.writeMode=options.writeMode??'direct';this.allowPrivatePersonalStorage=this.writeMode==='inbox-first'&&options.allowPrivatePersonalStorage===true;this.accept=new Set(this.writeMode==='inbox-first'?['new','update','promote']:options.accept||[]);this.recallJudge=options.recallJudge;this.connectionJudge=options.connectionJudge;
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, idem TEXT UNIQUE, fingerprint TEXT, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS observed (path TEXT PRIMARY KEY, revision TEXT, markdown TEXT); CREATE TABLE IF NOT EXISTS auth (key TEXT PRIMARY KEY, payload TEXT NOT NULL, expires INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);');
     this.db.exec('CREATE TABLE IF NOT EXISTS connections (id TEXT PRIMARY KEY, payload TEXT NOT NULL)');
     this.db.exec('CREATE TABLE IF NOT EXISTS assessments (id TEXT PRIMARY KEY, idem TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, payload TEXT NOT NULL, progress TEXT NOT NULL DEFAULT \'{}\')');this.writeAssessor=options.writeAssessor;
-    if(this.db.prepare('SELECT value FROM metadata WHERE key=?').get('noteParserVersion')?.value!=='3'){
+    if(this.db.prepare('SELECT value FROM metadata WHERE key=?').get('noteParserVersion')?.value!=='4'){
       this.db.exec('DROP TABLE IF EXISTS note_index; DROP TABLE IF EXISTS note_fts');
-      this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('noteParserVersion','3');
+      this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('noteParserVersion','4');
     }
     this.index=new NoteIndex(this.db,this.vault);
     this.work=new WorkQueue(this.db);
@@ -208,7 +211,7 @@ export class BrainStore {
     return this.exclusive(async()=>{const a=this.assessmentRecord(assessment.id)!,job=this.work.get(a.workId);return{assessment:a,workId:a.workId,...(job?.status==='claimed'&&job.owner===actor&&(job.leaseUntil||0)>Date.now()?{claimToken:job.claimToken}:{})};});
   }
   operation(id:string):Promise<Operation|undefined>{return this.exclusive(async()=>{const op=this.operationRecord(id);if(op?.status==='pending')await this.scan();return this.operationRecord(id);});}
-  private statusFrom(notes:Note[]){return {version:2,writeMode:this.writeMode,notes:notes.length,autoAccept:[...this.accept],folders:[...new Set(notes.map(n=>dirname(n.path)).filter(p=>p!=='.'))].sort().slice(0,200),work:this.db.prepare('SELECT status,COUNT(*) AS count FROM work GROUP BY status').all(),sync:this.syncStatus,lastSync:this.lastSync,search:'SQLite FTS5 + Jev evidence review',index:{parsedThisRefresh:this.index.lastReadCount},claimSeconds:300,guide:'brain://guide',policy:'brain://policy'};}
+  private statusFrom(notes:Note[]){return {version:2,writeMode:this.writeMode,allowPrivatePersonalStorage:this.allowPrivatePersonalStorage,notes:notes.length,autoAccept:[...this.accept],folders:[...new Set(notes.map(n=>dirname(n.path)).filter(p=>p!=='.'))].sort().slice(0,200),work:this.db.prepare('SELECT status,COUNT(*) AS count FROM work GROUP BY status').all(),sync:this.syncStatus,lastSync:this.lastSync,search:'SQLite FTS5 + Jev evidence review',index:{parsedThisRefresh:this.index.lastReadCount},claimSeconds:300,guide:'brain://guide',policy:'brain://policy'};}
   async status(){await this.syncReady;if(this.syncView)return this.syncView.status;return this.exclusive(async()=>this.statusFrom(await this.scan()));}
   policy(){return this.exclusive(async()=>{const parts:string[]=[];for(const path of ['BRAIN.md','AGENTS.md','CONTEXT.md','PARA.md']){const text=await readOptional(await safePath(this.vault,path));if(text!==null){if(Buffer.byteLength(text)>65536)throw Error('Policy is too large; inspect its file directly');parts.push('# '+path+'\n\n'+text);}}return parts.join('\n\n')||'No vault-specific policy files are present. Follow brain://guide and the owner-authorized scope.';});}
   search(query:string,limit=12,category?:MemoryCategory):Promise<Note[]>{return this.exclusive(async()=>{await this.scan();return this.index.search(query,Math.min(20,Math.max(1,limit)),category).map(n=>({...n,body:n.body.slice(0,1200),markdown:n.markdown.slice(0,1200)}));});}
@@ -316,7 +319,7 @@ export class BrainStore {
     for(const file of undo.files){
       const target=await safePath(this.vault,file.path,true),current=await readOptional(target);
       if(current!==file.before&&(!undo.started||current!==file.after)){op.status='needs_attention';op.reason='Undo would overwrite a later edit or reused path: '+file.path;return finish();}
-      if([file.before,file.after].some(text=>text!==null&&parseNote(file.path,text,op.at).assessmentAllowed===false)){op.status='needs_attention';op.reason='Undo content is outside the hosted privacy scope';return finish();}
+      if([file.before,file.after].some(text=>text!==null&&!this.storageAllowed(parseNote(file.path,text,op.at)))){op.status='needs_attention';op.reason='Undo content is outside the hosted privacy scope';return finish();}
     }
     const affected=undoLinkChanges(notes,undo.files,original.promotion?{from:original.path,to:original.promotion.sourcePath,retainsFrom:original.promotion.destinationBefore!==undefined}:undefined);
     if(affected.length){op.status='needs_attention';op.reason='Undo would change resolved links; review: '+affected.slice(0,10).join(', ');return finish();}
@@ -360,7 +363,7 @@ export class BrainStore {
     if((previous?.revision??null)!==(input.expectedDestinationRevision??null)){op.reason='Destination revision changed; inspect before promoting';return finish();}
     if(this.writeMode==='inbox-first'&&source.markdown!==input.markdown)throw Error('Promotion must use the exact staged Markdown; update the Inbox note first');
     const destination=parseNote(input.path,input.markdown,op.at);
-    if(previous?.assessmentAllowed===false||source.assessmentAllowed===false||destination.assessmentAllowed===false){op.reason='Promotion content is excluded from external assessment';return finish();}
+    if(!this.storageAllowed(source)||!this.storageTransitionAllowed(previous,destination)){op.reason='Promotion content is outside the hosted storage privacy scope';return finish();}
     const affected=promotionLinkChanges(notes,source,destination);if(affected.length){op.reason='Promotion would change resolved links; review: '+affected.slice(0,10).join(', ');return finish();}
     if(!this.accept.has('promote')){op.reason='Automatic promotion is not enabled';return finish();}
     op.category=destination.category||source.category;
@@ -392,8 +395,9 @@ export class BrainStore {
     const finish=()=>{this.save(op,input.idempotencyKey,fingerprint);if(op.status==='needs_attention'&&op.assessment?.role!=='primary'&&op.decision?.outcome!=='not_worth_remembering')this.work.enqueue('operation:'+op.id,fingerprint,op.path,'proposal',op.reason,op.id);return op;};
     if((current?.revision??null)!==input.expectedRevision){op.reason='Revision conflict: inspect the current page and resubmit';return finish();}
     if(current?.markdown===input.markdown){op.status='duplicate';op.revision=current.revision;op.reason='Exact content already present';return finish();}
-    if(current?.assessmentAllowed===false){op.reason='Current note is outside the hosted capture privacy scope; use the owner-configured route';return finish();}
-    const proposed=parseNote(input.path,input.markdown,op.at);if(proposed.assessmentAllowed===false){op.reason='Proposed note is outside the hosted capture privacy scope; use the owner-configured route';return finish();}
+    if(!this.storageAllowed(current)){op.reason='Current note is outside the hosted capture privacy scope; use the owner-configured route';return finish();}
+    const proposed=parseNote(input.path,input.markdown,op.at);if(!this.storageAllowed(proposed)){op.reason='Proposed note is outside the hosted capture privacy scope; use the owner-configured route';return finish();}
+    if(!this.storageTransitionAllowed(current,proposed)){op.reason='Cannot change the private personal storage classification of an existing note';return finish();}
     const expected=current?'update':'new';if(!this.accept.has(expected)){op.reason='Automatic '+expected+' writes are not enabled';return finish();}
     op.category=proposed.category||current?.category;
     return this.apply(op,target,input.expectedRevision,finish,()=>{beforeWrite?.();assessed.guard();});
