@@ -19,7 +19,10 @@ export function hasProhibitedMaterial(value:string):boolean {
 // Only whole source namespaces can be configured. Check the original URI as
 // well as its parsed form so traversal and authority tricks cannot change lanes.
 export function safeSource(uri:string):boolean {
-  if(uri.length>2000 || /[\s\\\x00-\x1f\x7f]|%2e|%2f|%5c|[?&#](?:token|key|auth|sig|signature|access_token|password)=/i.test(uri) || hasProhibitedMaterial(uri))return false;
+  if(uri.length>2000 || /[\s\\\x00-\x1f\x7f]|[?&#](?:token|key|auth|sig|signature|access_token|password)=/i.test(uri) || hasProhibitedMaterial(uri))return false;
+  try{
+    if(/%2e|%2f|%5c/i.test(uri.split(/[?#]/,1)[0])||/[\x00-\x1f\x7f\\]|[?&#](?:token|key|auth|sig|signature|access_token|password)=/i.test(decodeURIComponent(uri)))return false;
+  }catch{return false;}
   if(/^urn:[a-z0-9][a-z0-9-]*:.+$/i.test(uri)){
     try{return !hasProhibitedMaterial(decodeURIComponent(uri))&&!/[\s\\\x00-\x1f\x7f]/.test(decodeURIComponent(uri));}catch{return false;}
   }

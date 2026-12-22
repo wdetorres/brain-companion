@@ -178,6 +178,9 @@ export class BrainStore {
     this.db.exec(`CREATE TABLE IF NOT EXISTS intake_origins(id TEXT PRIMARY KEY,userId TEXT NOT NULL,clientId TEXT NOT NULL,governed INTEGER NOT NULL,path TEXT NOT NULL,revision TEXT);
       CREATE INDEX IF NOT EXISTS intake_note ON intake_origins(path,revision);`);
     this.hasGovernedRecords=!!this.intakePolicy||!!this.db.prepare('SELECT 1 FROM intake_origins WHERE governed=1 LIMIT 1').get();
+    // Losing a strict deployment policy cannot turn its edited or moved pages
+    // into ungoverned history. Keep authenticated access closed until restored.
+    if(this.hasGovernedRecords&&!this.intakePolicy)this.intakePolicy={version:'policy-missing',grants:[]};
     this.db.exec('CREATE TABLE IF NOT EXISTS connections (id TEXT PRIMARY KEY, payload TEXT NOT NULL)');
     this.db.exec('CREATE TABLE IF NOT EXISTS assessments (id TEXT PRIMARY KEY, idem TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, payload TEXT NOT NULL, progress TEXT NOT NULL DEFAULT \'{}\')');this.writeAssessor=options.writeAssessor;
     if(this.db.prepare('SELECT value FROM metadata WHERE key=?').get('noteParserVersion')?.value!=='5'){
@@ -338,7 +341,7 @@ export class BrainStore {
       if(input.intent==='promote'&&(current?.folder!=='inbox'||notes.some(n=>n.path===input.path)))throw Error('Promotion requires an Inbox source and absent destination');
       if(current&&!this.assessable(current))throw Error('Candidate is outside the hosted assessment privacy scope');
       const explicit:Note[]=[];for(const path of input.contextPaths||[]){await safePath(this.vault,path);const n=notes.find(n=>n.path===path);if(!n)throw Error('Context note not found');if(!this.assessable(n))throw Error('Context is outside the hosted assessment privacy scope');explicit.push(n);}
-      const bounded=(n:Note):AssessmentNote=>({...n,markdown:n.markdown.slice(0,12000),body:n.body.slice(0,12000),truncated:n.markdown.length>12000});
+      const bounded=(n:Note):AssessmentNote=>({...this.visibleNote(n),markdown:n.markdown.slice(0,12000),body:n.body.slice(0,12000),truncated:n.markdown.length>12000});
       const selected=[...explicit,...relatedNotes(input,notes.filter(n=>this.assessable(n)))].filter((n,i,all)=>n.path!==current?.path&&all.findIndex(x=>x.path===n.path)===i).slice(0,5);
       const id=randomUUID(),a:Assessment={id,actor,at:new Date().toISOString(),input,fingerprint,workId:'',status:'assessing',context:{current:current?bounded(current):undefined,related:selected.map(bounded)}};
       this.db.exec('BEGIN');try{

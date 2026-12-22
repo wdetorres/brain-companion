@@ -4,7 +4,7 @@ import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {BrainStore} from '../server/store.ts';
-import {canFile,canRead,canSendToClaude,canStoreInbox,intakePolicySchema, type IntakePolicy} from '../server/policy.ts';
+import {safeSource,canFile,canRead,canSendToClaude,canStoreInbox,intakePolicySchema, type IntakePolicy} from '../server/policy.ts';
 import {createHandler} from '../server/http.ts';
 import {fixture as authFixture,origin} from './auth-fixture.ts';
 
@@ -29,7 +29,7 @@ async function fixture(t:TestContext,options:{legacy?:boolean;evaluator?:boolean
     ...(options.evaluator?{writeAssessor:provider,connectionJudge:provider,recallJudge:provider}:{})});
   let store=open(options.legacy?undefined:policy);
   t.after(async()=>{store.close();await rm(root,{recursive:true,force:true});assert.equal(calls,0);});
-  return {vault,store,reopen(next:IntakePolicy){store.close();store=open(next);return store;}};
+  return {vault,store,reopen(next?:IntakePolicy){store.close();store=open(next);return store;}};
 }
 
 test('retentionIndependentOfAssessment',async t=>{
@@ -173,4 +173,21 @@ test('no synced restricted file, malformed embedded provenance or retry without 
   store=f.reopen(intakePolicySchema.parse({...policy,grants:[{...grant,actions:['inbox']}]}));
   await assert.rejects(store.asPrincipal(writer,()=>store.remember(candidate(),'test')),denied);
   assert.equal(store.db.prepare('SELECT COUNT(*) n FROM operations').get()?.n,1);
+});
+
+test('encoded Obsidian paths in query values are distinct from path traversal and credential parameters',()=>{
+  assert.equal(safeSource('obsidian://open?vault=Demo&file=Folder%2FNote.md'),true);
+  assert.equal(safeSource('https://demo.test/folder%2Fnote'),false);
+  assert.equal(safeSource('https://demo.test/page?%74oken=test'),false);
+});
+
+test('removing strict grants cannot disclose edited or moved records after restart',async t=>{
+  const f=await fixture(t),input=candidate();
+  await f.store.asPrincipal(writer,()=>f.store.remember(input,'A'));
+  await writeFile(join(f.vault,'Edited.md'),input.markdown+' edited');
+  const store=f.reopen(undefined);
+  await store.asPrincipal(reader,async()=>{
+    await assert.rejects(store.inspect('Edited.md'),/not found/i);
+    assert.deepEqual(await store.search('fixtureevidence'),[]);
+  });
 });
