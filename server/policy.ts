@@ -1,0 +1,102 @@
+import { z } from 'zod';
+
+export type Principal = { userId:string; clientId:string };
+export type SourceClass = string;
+export type Labels = { scope:string; sensitivity:string; portability:string; containsClientData:boolean };
+export type Admission = { allowed:true; zone:'private'|'restricted' } | { allowed:false; code:'RETENTION_DENIED' };
+
+export class RetentionDenied extends Error {
+  readonly code = 'RETENTION_DENIED';
+  constructor(){super('RETENTION_DENIED: Outside the authorized storage privacy scope. Keep the source at origin.');}
+}
+
+// Content classification is a responsibility of the approved source lane. Reject
+// common accidental disclosures in addition to the mandatory boundary labels.
+export function hasProhibitedMaterial(value:string):boolean {
+  return /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\bBearer\s+[a-z\d._~+/-]{12,}|\b(?:sk-(?:ant-)?|gh[pousr]_|github_pat_)[a-z\d_-]{16,}|\b(?:api[_ -]?key|password|client[_ -]?secret|access[_ -]?token)\s*[:=]\s*\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\b\d{3}-\d{2}-\d{4}\b/i.test(value);
+}
+
+// Only whole source namespaces can be configured. Check the original URI as
+// well as its parsed form so traversal and authority tricks cannot change lanes.
+export function safeSource(uri:string):boolean {
+  if(uri.length>2000 || /[\s\\\x00-\x1f\x7f]|%2e|%2f|%5c|[?&#](?:token|key|auth|sig|signature|access_token|password)=/i.test(uri) || hasProhibitedMaterial(uri))return false;
+  if(/^urn:[a-z0-9][a-z0-9-]*:.+$/i.test(uri)){
+    try{return !hasProhibitedMaterial(decodeURIComponent(uri))&&!/[\s\\\x00-\x1f\x7f]/.test(decodeURIComponent(uri));}catch{return false;}
+  }
+  if(!/^(?:https?|obsidian):\/\//.test(uri))return false;
+  try{
+    const url=new URL(uri);
+    return !!url.host && !url.username && !url.password && !/\/(?:\.|\.\.)(?:\/|$)/.test(uri) && !hasProhibitedMaterial(decodeURIComponent(uri));
+  }catch{return false;}
+}
+
+const identifier=z.string().min(1).max(256).regex(/^\S+$/);
+const sourcePrefix=z.string().min(5).max(2000).refine(value=>
+  !/[?#*]/.test(value) && (/^urn:[a-z0-9][a-z0-9-]*:(?:[a-z0-9._-]+:)*$/i.test(value)
+  || (value.endsWith('/') && safeSource(value) && !value.startsWith('urn:'))),'Use an explicit URI namespace');
+const grantSchema=z.object({
+  clientId:identifier,
+  sources:z.array(sourcePrefix).min(1).max(128),
+  scopes:z.array(z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)).min(1).max(128),
+  content:z.literal('approved_synthesis'),
+  actions:z.array(z.enum(['inbox','read','claude','file','restricted','jev'])).min(1).max(6),
+  profile:z.enum(['legacy','v2']).optional(),
+}).strict();
+export const intakePolicySchema=z.object({
+  version:identifier,ownerId:identifier.optional(),grants:z.array(grantSchema).max(512),
+}).strict().refine(p=>p.grants.every(g=>p.grants.every(other=>g.clientId!==other.clientId || (g.profile??'legacy')===(other.profile??'legacy'))),'A client must have one profile');
+export type IntakePolicy=z.infer<typeof intakePolicySchema>;
+type Grant=IntakePolicy['grants'][number];
+const known=new Set(['normal','private','high','internal','public','personal']);
+
+function grants(p:Principal,source:SourceClass,labels:Labels,policy:IntakePolicy):Grant[] {
+  if(!p?.clientId || !p.userId || (policy.ownerId && p.userId!==policy.ownerId)
+    || labels.containsClientData!==false || !['private','portable'].includes(labels.portability)
+    || !/^[a-z][a-z0-9_-]{0,63}$/.test(labels.sensitivity) || /^(?:client|raw|pii|secret|credential)/.test(labels.scope)
+    || /^(?:client|secret|pii|credential|raw|forbidden|prohibited)/.test(labels.sensitivity) || !safeSource(source))return [];
+  return policy.grants.filter(g=>g.clientId===p.clientId && g.content==='approved_synthesis'
+    && g.scopes.includes(labels.scope) && g.sources.some(prefix=>source.startsWith(prefix)&&source.length>prefix.length));
+}
+
+// The authenticated OAuth subject is already pinned to the single vault owner.
+// Optional ownerId adds an explicit deployment pin. Never infer identity from YAML.
+export function canStoreInbox(p:Principal,source:SourceClass,labels:Labels,policy:IntakePolicy):Admission {
+  for(const g of grants(p,source,labels,policy)){
+    if(!g.actions.includes('inbox'))continue;
+    if(known.has(labels.sensitivity))return {allowed:true,zone:'private'};
+    if(labels.portability==='private' && g.actions.includes('restricted'))return {allowed:true,zone:'restricted'};
+  }
+  return {allowed:false,code:'RETENTION_DENIED'};
+}
+export function canRead(p:Principal,source:SourceClass,labels:Labels,policy:IntakePolicy):boolean {
+  return known.has(labels.sensitivity) && grants(p,source,labels,policy).some(g=>g.actions.includes('read'));
+}
+export function canFile(p:Principal,source:SourceClass,labels:Labels,policy:IntakePolicy):boolean {
+  return known.has(labels.sensitivity) && grants(p,source,labels,policy).some(g=>g.actions.includes('file'));
+}
+export function canSendToClaude(p:Principal,source:SourceClass,labels:Labels,policy:IntakePolicy):boolean {
+  return labels.portability==='portable' && ['normal','public','personal'].includes(labels.sensitivity)
+    && grants(p,source,labels,policy).some(g=>g.actions.includes('claude'));
+}
+export function canSendToJev(p:Principal,source:SourceClass,labels:Labels,policy:IntakePolicy):boolean {
+  return labels.portability==='portable' && ['normal','public','personal'].includes(labels.sensitivity)
+    && grants(p,source,labels,policy).some(g=>g.actions.includes('jev'));
+}
+export const isManagedMemory=(path:string)=>/(?:^|\/)m_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.md$/i.test(path);
+
+// Compatibility mode has its own storage rules. It deliberately has no model,
+// confidence, evaluation or routing inputs. The older high-only switch stays narrow.
+export function legacyCanStore(p:Principal|undefined,privacy:Omit<Labels,'containsClientData'> & { containsClientData?:boolean },
+  options:{allowPrivatePersonalStorage:boolean;allowPrivateSynthesis:boolean;privateScopes:string[]}):boolean {
+  const {scope,sensitivity,portability,containsClientData}=privacy;
+  if(containsClientData===true)return false;
+  if(portability==='private'){
+    if(containsClientData!==false)return false;
+    if(options.allowPrivatePersonalStorage && scope==='personal' && sensitivity==='high')return true;
+    return !!p?.clientId && !!p.userId && options.allowPrivateSynthesis
+      && options.privateScopes.includes(scope)
+      && ['normal','private','high','internal'].includes(sensitivity);
+  }
+  return ['','portable'].includes(portability) && ['','normal','public','personal'].includes(sensitivity)
+    && !/^(work|client|raw|secret|credential|pii)/.test(scope) && (!options.privateScopes.includes(scope)||scope==='personal'||scope==='career');
+}

@@ -47,13 +47,11 @@ test('inbox-first promotion can update a permanent note only at its verified rev
 });
 test('inbox-first does not widen hosted privacy or accept a restricted destination',async t=>{
  const {store,vault}=await fixture(t);
- const blocked=await store.remember({...stage,markdown:'---\ncontains_client_data: true\n---\n# Synthetic',idempotencyKey:'stage-sensitive'},'Grok');
- assert.equal(blocked.status,'needs_attention');
+ await assert.rejects(store.remember({...stage,markdown:'---\ncontains_client_data: true\n---\n# Synthetic',idempotencyKey:'stage-sensitive'},'Grok'),{code:'RETENTION_DENIED'});
  const input=await capture(store);
  await writeFile(join(vault,input.path),'---\nsensitivity: private\n---\n# Synthetic private');
  const current=await store.inspect(input.path);
- const held=await store.promote({...input,expectedDestinationRevision:current.revision},'Another agent');
- assert.equal(held.status,'needs_attention');assert.match(held.reason,/privacy|excluded/i);
+ await assert.rejects(store.promote({...input,expectedDestinationRevision:current.revision},'Another agent'),{code:'RETENTION_DENIED'});
  assert.equal(await readFile(join(vault,stage.path),'utf8'),stage.markdown);
 });
 test('two MCP identities can stage then promote with no mandatory assessment or intermediary write',async t=>{
@@ -136,8 +134,7 @@ test('opted-in private personal notes stage and promote without assessment or re
  const staged=await store.remember(input,'First agent');
  assert.equal(staged.status,'applied',staged.reason);
  assert.equal((await store.inspect(stage.path)).assessmentAllowed,false);
- const stagedRelabel=await store.remember({...input,markdown:'# Downgraded labels',expectedRevision:staged.revision!,idempotencyKey:'stage-relabel'},'Other agent');
- assert.equal(stagedRelabel.status,'needs_attention');
+ await assert.rejects(store.remember({...input,markdown:'# Downgraded labels',expectedRevision:staged.revision!,idempotencyKey:'stage-relabel'},'Other agent'),{code:'RETENTION_DENIED'});
  const done=await store.promote({...input,path:target,sourcePath:stage.path,expectedRevision:staged.revision!,expectedDestinationRevision:current.revision,idempotencyKey:'private-update'},'Other agent');
  assert.equal(done.status,'applied',done.reason);
  assert.equal(await readFile(join(vault,target),'utf8'),markdown);
@@ -150,19 +147,17 @@ test('opted-in private personal notes stage and promote without assessment or re
 
 test('private storage stays opt-in and does not permit work, client data, or ambiguous labels',async t=>{
  const optedOut=await fixture(t);
- assert.equal((await optedOut.store.remember({...stage,markdown:privatePersonal('# Test')},'Agent')).status,'needs_attention');
+ await assert.rejects(optedOut.store.remember({...stage,markdown:privatePersonal('# Test')},'Agent'),{code:'RETENTION_DENIED'});
  const {store,vault}=await fixture(t,true);
  const good='scope: personal\nsensitivity: high\nportability: private\ncontains_client_data: false';
  const blocked=[good.replace('personal','work'),good.replace('false','true'),good.replace('false','"false"'),good.replace('high','unknown'),good.replace('contains_client_data: false','unknown: false'),good+'\nSensitivity: high',good+'\nportability: portable'];
  for(const [i,fields] of blocked.entries()){
-  const held=await store.remember({...stage,markdown:privatePersonal('# Test',fields),idempotencyKey:'blocked-private-'+i},'Agent');
-  assert.equal(held.status,'needs_attention',fields);
+  await assert.rejects(store.remember({...stage,markdown:privatePersonal('# Test',fields),idempotencyKey:'blocked-private-'+i},'Agent'),{code:'RETENTION_DENIED'},fields);
  }
  const target='01 Projects/Private test.md',original=privatePersonal('# Original');
  await writeFile(join(vault,target),original);
  const past=await store.inspect(target);
  const staged=await store.remember(stage,'Agent');
- const held=await store.promote({...stage,path:target,sourcePath:stage.path,expectedRevision:staged.revision!,expectedDestinationRevision:past.revision,idempotencyKey:'promote-relabel'},'Agent');
- assert.equal(held.status,'needs_attention');
+ await assert.rejects(store.promote({...stage,path:target,sourcePath:stage.path,expectedRevision:staged.revision!,expectedDestinationRevision:past.revision,idempotencyKey:'promote-relabel'},'Agent'),{code:'RETENTION_DENIED'});
  assert.equal(await readFile(join(vault,target),'utf8'),original);
 });

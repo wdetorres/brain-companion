@@ -1,3 +1,4 @@
+import { RetentionDenied, type Principal } from './policy.ts';
 import { readFileSync } from 'node:fs';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { z } from 'zod';
@@ -5,9 +6,9 @@ import { categories } from '../src/shared.ts';
 import { BrainStore, rememberSchema, promoteSchema, assessMemorySchema, undoMemorySchema } from './store.ts';
 const guide=readFileSync(new URL('../docs/agent-guide.md',import.meta.url),'utf8');
 const result=(value:unknown)=>({content:[{type:'text' as const,text:JSON.stringify(value)}]});
-export function createMemoryMcp(store:BrainStore,actor:string){return createMcpHandler(()=>{
+export function createMemoryMcp(store:BrainStore,actor:string,principal?:Principal){const handler=createMcpHandler(()=>{
   const server=new McpServer({name:'brain-companion',version:'0.3.0'},{instructions:(store.writeMode==='inbox-first'?'This server requires Inbox-first writes: remember in 00 Inbox/, then promote the exact staged Markdown. Jev is optional. For a private personal note eligible for hosted storage without Jev, skip assess_memory and send remember without an assessment. Do not write permanent notes directly. ':'')+'Shared Brain tools for recall, capture, review and maintenance. Read brain://policy and brain_status; tool-only clients inspect BRAIN.md, AGENTS.md, CONTEXT.md and PARA.md plus the relevant stage. Verify sources and duplicates, use advisory Jev feedback when applicable, and follow the writeMode reported by brain_status. Assessments never grant additional permissions. An existing authorized sweep can resume expired claims; no agent identity is required. Only applied confirms a write; assessment success does not. Read-only tasks never claim/finish work or persist connection suggestions. autoAccept is not a global read-only switch. Claims never expand authority. Retry uncertain mutations with the same key and content; never bypass privacy, permission or revision failures through local edits. undo_memory requires an explicit owner reversal request or already-authorized reversal task. No generic deletion, bulk reorganization or expanded source access.'});
-  const safe=async(fn:()=>Promise<unknown>)=>{try{return result(await fn());}catch(e){return {isError:true,...result({error:e instanceof Error?e.message:'Operation failed'})};}};
+  const safe=async(fn:()=>Promise<unknown>)=>{try{return result(await fn());}catch(e){return {isError:true,...result(e instanceof RetentionDenied?{error:e.message,code:e.code}:{error:e instanceof Error?e.message:'Operation failed'})};}};
   server.registerResource('memory-guide','brain://guide',{title:'Shared Brain workflow',mimeType:'text/markdown',description:'How agents recall, inspect and submit sourced Markdown safely.'},async uri=>({contents:[{uri:uri.href,mimeType:'text/markdown',text:guide}]}));
   server.registerResource('brain-policy','brain://policy',{title:'Owner Brain policy',mimeType:'text/markdown',description:'Current canonical vault policy and filing rules. Read before acting.'},async uri=>({contents:[{uri:uri.href,mimeType:'text/markdown',text:await store.policy()}]}));
   server.registerPrompt('memory-workflow',{description:'Instructions for using the shared Markdown brain.'},async()=>({messages:[{role:'user',content:{type:'text',text:guide}}]}));
@@ -26,4 +27,6 @@ export function createMemoryMcp(store:BrainStore,actor:string){return createMcpH
   server.registerTool('suggest_connections',{description:'Ask Jev to assess a bounded set of related notes for useful navigation links. Returns proposals without editing notes.',inputSchema:z.object({path:z.string().min(1).max(512)}),annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}},({path})=>safe(()=>store.suggestConnections(path)));
   server.registerTool('review_connection',{description:'After reading both notes, explicitly accept or dismiss a proposed link. Acceptance checks both current revisions and appends exactly the reviewed link. In inbox-first mode, stage permanent note link edits and use promote.',inputSchema:z.object({id:z.string().min(1).max(128),action:z.enum(['accept','dismiss'])}),annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},({id,action})=>safe(()=>store.reviewConnection(id,action,actor)));
   return server;
-},{legacy:'stateless'});}
+},{legacy:'stateless'});
+  return principal ? {fetch:(request:Request)=>store.asPrincipal(principal,()=>handler.fetch(request))} : handler;
+}

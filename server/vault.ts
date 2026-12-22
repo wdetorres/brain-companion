@@ -3,6 +3,7 @@ import type { Stats } from 'node:fs';
 import { resolve, relative, dirname, posix, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parse } from 'yaml';
+import { hasProhibitedMaterial, isManagedMemory } from './policy.ts';
 import { createNoteResolver } from '../src/links.ts';
 import { categories, type MemoryCategory } from '../src/shared.ts';
 import type { Note, Source } from '../src/shared.ts';
@@ -29,19 +30,32 @@ export function rawLinks(body:string):string[] {
 export type CachedNote = { signature:string; note:Note };
 export const noteSignature = (stat:Stats) => [stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
 export function parseNote(path:string, markdown:string, modifiedAt:string):Note {
-  const fm=markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/); let meta:any={};
-  if(/^---\r?\n/.test(markdown)&&!fm)meta.sensitivity='restricted';
-  try {if(fm){const parsed=parse(fm[1],{maxAliasCount:20});if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('Frontmatter must be a mapping');meta=parsed;}}catch{/* Malformed frontmatter is not permission to send a note externally. */meta.sensitivity='restricted';}
-  if(['sensitivity','portability','scope'].some(k=>k in meta&&typeof meta[k]!=='string')||('contains_client_data' in meta&&typeof meta.contains_client_data!=='boolean'))meta.sensitivity='restricted';
-  // Noncanonical privacy keys and unknown labels must not silently permit disclosure.
-  if(Object.keys(meta).some(k=>['sensitivity','portability','scope','contains_client_data'].includes(k.trim().toLowerCase())&&k!==k.trim().toLowerCase()))meta.sensitivity='restricted';
-  const sensitivity=String(meta.sensitivity??'normal').trim().toLowerCase(),portability=String(meta.portability??'').trim().toLowerCase(),scope=String(meta.scope??'').trim().toLowerCase();
+  const fm=markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  let meta:Record<string,any>={}, invalidPrivacy=!fm && /^\s*---\s*(?:\n|$)/.test(markdown);
+  try {
+    if(fm){
+      const parsed=parse(fm[1],{maxAliasCount:20});
+      if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('Expected metadata mapping');
+      meta=parsed;
+    }
+  }catch{invalidPrivacy=true;}
+  const canonical=['sensitivity','portability','scope','contains_client_data'];
+  for(const key of Object.keys(meta)){
+    const normalized=key.replace(/[\s_-]/g,'').toLowerCase();
+    if(canonical.some(k=>k.replaceAll('_','')===normalized&&k!==key))invalidPrivacy=true;
+    if(['privacy','<<','containssecrets','containspii','containscredentials','rawtranscript','containsrawclientdata'].includes(normalized)&&meta[key]!==false)invalidPrivacy=true;
+  }
+  if(['sensitivity','portability','scope'].some(k=>k in meta&&(typeof meta[k]!=='string'||!meta[k].trim()))||
+    ('contains_client_data' in meta&&typeof meta.contains_client_data!=='boolean'))invalidPrivacy=true;
+  const sensitivity=String(meta.sensitivity??'').trim().toLowerCase(),portability=String(meta.portability??'').trim().toLowerCase(),scope=String(meta.scope??'').trim().toLowerCase();
+  const privacy={sensitivity,portability,scope,containsClientData:meta.contains_client_data};
   const body=fm?markdown.slice(fm[0].length):markdown;
   const sources:Source[]=Array.isArray(meta.sources)?meta.sources.filter((s:any)=>s&&typeof s.title==='string'&&typeof s.uri==='string'&&typeof s.observedAt==='string'):[];
   const ordinaryPath = !path.split('/').some(p=>p.startsWith('_')||/^(AGENTS|BRAIN|CONTEXT|PARA|SKILL|CLAUDE|GEMINI|README)\.md$/i.test(p));
-  const privatePersonalStorage = ordinaryPath && scope==='personal' && sensitivity==='high' && portability==='private' && meta.contains_client_data===false;
-  const assessmentAllowed = ordinaryPath && meta.contains_client_data !== true && ['normal','public','personal'].includes(sensitivity) && ['', 'portable'].includes(portability) && (!/^(work|client)/.test(scope) || portability === 'portable');
-  return {path,assessmentAllowed,privatePersonalStorage,reviewReason:typeof meta.review_reason==='string'?meta.review_reason.slice(0,1000):undefined,category:categories.includes(meta.memory_category ?? meta.type) ? (meta.memory_category ?? meta.type) as MemoryCategory : undefined,title:typeof meta.title==='string'?meta.title:body.match(/^#\s+(.+)$/m)?.[1]||basename(path,'.md'),folder:folderFor(path),markdown,body,revision:revision(markdown),links:[],unresolved:[],tags:Array.isArray(meta.tags)?meta.tags.filter((s:unknown)=>typeof s==='string'):[],sources,modifiedAt};
+  const eligible = ordinaryPath && !invalidPrivacy && !isManagedMemory(path) && !hasProhibitedMaterial(markdown);
+  const privatePersonalStorage = eligible && scope==='personal' && sensitivity==='high' && portability==='private' && meta.contains_client_data===false;
+  const assessmentAllowed = eligible && meta.contains_client_data !== true && ['','normal','public','personal'].includes(sensitivity) && ['', 'portable'].includes(portability) && (!/^(work|client)/.test(scope) || portability === 'portable');
+  return {path,privacy,invalidPrivacy,assessmentAllowed,privatePersonalStorage,reviewReason:typeof meta.review_reason==='string'?meta.review_reason.slice(0,1000):undefined,category:categories.includes(meta.memory_category ?? meta.type) ? (meta.memory_category ?? meta.type) as MemoryCategory : undefined,title:typeof meta.title==='string'?meta.title:body.match(/^#\s+(.+)$/m)?.[1]||basename(path,'.md'),folder:folderFor(path),markdown,body,revision:revision(markdown),links:[],unresolved:[],tags:Array.isArray(meta.tags)?meta.tags.filter((s:unknown)=>typeof s==='string'):[],sources,modifiedAt};
 }
 export async function readVault(root:string, cache?:Map<string,CachedNote>):Promise<Note[]> {
   const files:string[]=[];

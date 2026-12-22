@@ -8,9 +8,9 @@ import { parseNote } from '../server/vault.ts';
 const sources=[{title:'Decision',uri:'urn:test:decision',observedAt:'2026-10-31T00:00:00Z',excerpt:'Use SQLite.'}];
 async function fixture(t:any){const root=await mkdtemp(join(tmpdir(),'harness-memory-'));const vault=join(root,'vault');await mkdir(vault);let calls=0;
  const store=new BrainStore({vault,data:join(root,'data'),judge:async()=>{calls++;return{outcome:'new',confidence:.99,model:'test',usage:{}};}});t.after(async()=>{store.close();await rm(root,{recursive:true,force:true});});return{root,vault,store,calls:()=>calls};}
-test('sensitive new proposals remain local before evaluation',async t=>{const f=await fixture(t);const op=await f.store.remember({path:'Secret.md',markdown:'---\nsensitivity: confidential\n---\nPrivate context',sources,expectedRevision:null,idempotencyKey:'private-candidate'},'A');assert.equal(op.status,'needs_attention');assert.equal(f.calls(),0);});
+test('denied sensitive proposals are never retained or evaluated',async t=>{const f=await fixture(t);await assert.rejects(f.store.remember({path:'Secret.md',markdown:'---\nsensitivity: confidential\n---\nPrivate context',sources,expectedRevision:null,idempotencyKey:'private-candidate'},'A'),{code:'RETENTION_DENIED'});assert.equal(f.calls(),0);});
 test('non-mapping or invalid privacy frontmatter never reaches Jev',async t=>{const f=await fixture(t);for(const [i,frontmatter] of ['- sensitivity: confidential','private','contains_client_data: "true"','sensitivity: [confidential]'].entries()){
- const op=await f.store.remember({path:`Private${i}.md`,markdown:`---\n${frontmatter}\n---\nPrivate detail`,sources,expectedRevision:null,idempotencyKey:'malformed-private-'+i},'A');assert.equal(op.status,'needs_attention');
+ await assert.rejects(f.store.remember({path:`Private${i}.md`,markdown:`---\n${frontmatter}\n---\nPrivate detail`,sources,expectedRevision:null,idempotencyKey:'malformed-private-'+i},'A'),{code:'RETENTION_DENIED'});
  }assert.equal(f.calls(),0);});
 test('privacy labels fail closed across capture, assessment and cached recall after upgrade',async t=>{
  const f=await fixture(t);f.store.accept.add('new');
@@ -18,7 +18,7 @@ test('privacy labels fail closed across capture, assessment and cached recall af
  for(const [i,label] of labels.entries()){
   const markdown=`---\n${label}\n---\n# Launch\nPrivate launch details.`,candidate={path:`Private${i}.md`,markdown,sources,expectedRevision:null,idempotencyKey:'privacy-label-'+i};
   assert.equal(parseNote(candidate.path,markdown,'').assessmentAllowed,false,label);
-  assert.match((await f.store.remember(candidate,'A')).reason,/privacy scope/);
+  await assert.rejects(f.store.remember(candidate,'A'),{code:'RETENTION_DENIED'});
   await assert.rejects(f.store.assessMemory({...candidate,intent:'capture'},'A'),/privacy scope/);
  }
  assert.equal(parseNote('Portable.md','---\nsensitivity: normal\nscope: work-example\nportability: portable\n---\n# Sanitized','').assessmentAllowed,true);
