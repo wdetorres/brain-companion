@@ -1,3 +1,5 @@
+import { protectUpgrade, inventory } from './migration.ts';
+import { intakePolicySchema } from './policy.ts';
 import { validateRuntimeConfig, authConfig } from './config.ts';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -19,6 +21,17 @@ const live = !!authSettings;
 process.umask(0o077);
 const statePath = resolve(process.env.STATE_PATH || 'data/state');
 if(live){mkdirSync(statePath,{recursive:true,mode:0o700});chmodSync(statePath,0o700);}
+const vault=resolve(process.env.VAULT_PATH || 'data/vault');
+const intakePolicy=process.env.BRAIN_INTAKE_POLICY ? intakePolicySchema.parse(JSON.parse(process.env.BRAIN_INTAKE_POLICY)) : undefined;
+const allowPrivateSynthesis=process.env.BRAIN_ALLOW_PRIVATE_SYNTHESIS==='true';
+const upgrade=process.env.BRAIN_UPGRADE_SNAPSHOT;
+if(live && upgrade){
+  try{
+    const result=await protectUpgrade(vault,statePath,upgrade);
+    if(!result||result.databases!==2||!result.files)throw Error('Existing service snapshot incomplete');
+    console.info(JSON.stringify({event:'brain_backup_verified',...result}));
+  }catch{throw Error('Preflight backup failed. No migration performed. Check disk and state paths.');}
+}
 const authDb = live ? new DatabaseSync(resolve(statePath,'auth.sqlite')) : undefined;
 const auth = authSettings && authDb ? await createAuthService(authDb, authSettings) : undefined;
 const accepted = (process.env.AUTO_ACCEPT || '').split(',').filter(Boolean);
@@ -26,7 +39,8 @@ if (accepted.some(v => !['new', 'update', 'promote'].includes(v))) throw Error('
 const writeMode=process.env.BRAIN_WRITE_MODE||'direct';
 if(writeMode!=='direct'&&writeMode!=='inbox-first')throw Error('BRAIN_WRITE_MODE supports only direct or inbox-first');
 const allowPrivatePersonalStorage=process.env.BRAIN_ALLOW_PRIVATE_PERSONAL_STORAGE==='true';
-const store = live ? new BrainStore({ vault: resolve(process.env.VAULT_PATH || 'data/vault'), data: resolve(process.env.STATE_PATH || 'data/state'), judge: createJevJudge(process.env.JEV_API_KEY || '', process.env.JEV_MODEL || 'jev-latest'), writeAssessor:createWriteAssessor(process.env.JEV_API_KEY,process.env.JEV_MODEL), recallJudge: createRecallJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), connectionJudge: createConnectionJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), accept: accepted,writeMode,allowPrivatePersonalStorage }) : undefined;
+const store = live ? new BrainStore({ vault, intakePolicy, allowPrivateSynthesis, privateScopes:process.env.BRAIN_PRIVATE_SCOPES?.split(',').map(s=>s.trim()), data: resolve(process.env.STATE_PATH || 'data/state'), judge: createJevJudge(process.env.JEV_API_KEY || '', process.env.JEV_MODEL || 'jev-latest'), writeAssessor:createWriteAssessor(process.env.JEV_API_KEY,process.env.JEV_MODEL), recallJudge: createRecallJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), connectionJudge: createConnectionJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), accept: accepted,writeMode,allowPrivatePersonalStorage }) : undefined;
+if(store && upgrade)console.info(JSON.stringify({event:'brain_inventory',...inventory(store.db)}));
 const security = createSecurityGuard({report: summary => console.info(JSON.stringify(summary))});
 const securityTimer = live ? setInterval(security.flush,60_000).unref() : undefined;
 const handle = store && auth ? createHandler(store, { auth, bridgeKey, security }) : async () => json({ error: 'The private brain service is not configured yet.' }, 503);

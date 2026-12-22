@@ -4,6 +4,7 @@ import { categories } from '../src/shared.ts';
 import { timingSafeEqual } from 'node:crypto';
 import { createSecurityGuard, type SecurityGuard } from './security-guard.ts';
 import { undoMemorySchema } from './store.ts';
+import { RetentionDenied } from './policy.ts';
 import { type AuthService, json } from './auth.ts';import{createMemoryMcp}from'./mcp.ts';import type{BrainStore}from'./store.ts';
 export function createHandler(store:BrainStore,config:{auth:AuthService;bridgeKey?:string;security?:SecurityGuard}){
  const auth=config.auth,interest=createInterestStore(store.db),security=config.security??createSecurityGuard();
@@ -29,7 +30,9 @@ export function createHandler(store:BrainStore,config:{auth:AuthService;bridgeKe
     // Clients following this challenge need offline_access to receive a refresh token.
     const grant=await auth.bearer(req.headers.get('authorization'));if(!grant)return json({error:'Authentication required'},401,{'WWW-Authenticate':`Bearer resource_metadata="${auth.origin}/.well-known/oauth-protected-resource/mcp", scope="brain offline_access"`});
     if(grant.scope!=='brain')return json({error:'Insufficient scope'},403);
-    const response=await createMemoryMcp(store,grant.name+' ('+grant.clientId+')').fetch(req);if(response.ok)auth.recordUse(grant.clientId);return response;
+    const principal={userId:grant.userId,clientId:grant.clientId};
+    const response=await store.asPrincipal(principal,()=>createMemoryMcp(store,store.intakePolicy?grant.clientId:grant.name+' ('+grant.clientId+')',principal).fetch(req));
+    if(response.ok)auth.recordUse(grant.clientId);return response;
    }
    if(!await auth.session(req))return json({error:'Sign in to your Brain'},401);
    if(url.pathname==='/api/interest'&&req.method==='GET')return json(interest.summary());
@@ -63,7 +66,7 @@ export function createHandler(store:BrainStore,config:{auth:AuthService;bridgeKe
    if(url.pathname==='/api/work'){const offset=z.coerce.number().int().min(0).max(1000000).parse(url.searchParams.get('offset')||0);const items=await store.listWork({limit:10,offset});return json({items,nextOffset:items.length===10?offset+10:null});}
    if(url.pathname==='/api/search')return json({notes:await store.search(url.searchParams.get('q')||'')});
    return json({error:'Not found'},404);
-  }catch(error){if(new URL(req.url).pathname==='/api/consent')console.warn('Brain consent validation failed',{error:error instanceof Error?error.name:'unknown'});return json({error:'Request could not be completed'},400);}
+  }catch(error){if(error instanceof RetentionDenied)return json({code:error.code,error:error.message},403);if(new URL(req.url).pathname==='/api/consent')console.warn('Brain consent validation failed',{error:error instanceof Error?error.name:'unknown'});return json({error:'Request could not be completed'},400);}
  }
  return async(req:Request)=>{const response=await handle(req);security.observe(new URL(req.url).pathname,response.status);return response;};
 }

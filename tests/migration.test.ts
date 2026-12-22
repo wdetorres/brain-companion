@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp, mkdir, symlink, readFile, writeFile, rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
+import {protectUpgrade, inventory} from '../server/migration.ts';
+
+test('an offline snapshot includes WAL commits and files, is verified and cannot be replaced',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'brain-upgrade-'));
+ t.after(()=>rm(root,{force:true,recursive:true}));
+ const vault=join(root,'vault'),state=join(root,'state');
+ await mkdir(vault);await mkdir(state);
+ await writeFile(join(vault,'old.md'),'old');
+ const db=new DatabaseSync(join(state,'brain.sqlite'));
+ db.exec("PRAGMA journal_mode=WAL; CREATE TABLE operations(payload TEXT); INSERT INTO operations VALUES ('{}')");
+ const identity=new DatabaseSync(join(state,'auth.sqlite'));identity.exec('CREATE TABLE owner(id TEXT)');identity.close();
+ const first=await protectUpgrade(vault,state,'v1');
+ db.close();
+ assert.equal(first?.files,1);
+ assert.equal(first?.databases,2);
+ const base=join(state,'backups','v1');
+ await writeFile(join(vault,'old.md'),'new');
+ await protectUpgrade(vault,state,'v1');
+ assert.equal(await readFile(join(base,'vault/old.md'),'utf8'),'old');
+ const copy=new DatabaseSync(join(base,'brain.sqlite'),{readOnly:true});
+ assert.equal(copy.prepare('SELECT count(*) AS n FROM operations').get()?.n,1);copy.close();
+ await symlink(vault,join(root,'linked'),'dir');
+ await assert.rejects(protectUpgrade(join(root,'linked'),state,'v2'),/physical roots/);
+ await writeFile(join(base,'vault/old.md'),'corrupt');
+ await assert.rejects(protectUpgrade(vault,state,'v1'),/mismatch/);
+ await assert.rejects(protectUpgrade(root,state,'nested'));
+ await rm(join(state,'auth.sqlite'));
+ await assert.rejects(protectUpgrade(vault,state,'v1'),/missing/);
+});
+test('legacy inventory classifies held chains separately from Inbox and skips completed work',()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec("CREATE TABLE work(status TEXT,payload TEXT);INSERT INTO work VALUES('open','{\"kind\":\"proposal\",\"reason\":\"privacy scope\"}'),('open','{\"kind\":\"inbox\"}'),('claimed','{}'),('done','{}')");
+ const before=db.prepare('SELECT * FROM work').all();
+ const summary=inventory(db);
+ assert.equal(summary.privacyHolds,1);assert.equal(summary.openInbox,1);assert.equal(summary.claimed,1);
+ assert.deepEqual(inventory(db),summary);
+ assert.deepEqual(db.prepare('SELECT * FROM work').all(),before);db.close();
+});
