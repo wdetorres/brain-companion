@@ -60,18 +60,19 @@ test('counterevidenceNearEnd',()=>{
   const prepared=preparePacket(packet);
   assert.equal(prepared.kind,'ready');
   assert.match(prepared.content,/cancelled/);
-  assert.ok(packet.estimatedTokens<=8000);
-  assert.equal(buildPacket(incoming,[{...candidate,text:text.repeat(4)}],context()).kind,'defer');
+  assert.equal(prepared.hasCounterevidence,true);
+  assert.equal(JSON.parse(prepared.content).candidates[0].text,text);
+  assert.equal(buildPacket(incoming,[{...candidate,text:text.repeat(4)}],context()).kind,'packet');
 });
 
-test('component budgets are independent and no candidate is silently dropped',()=>{
-  const five=Array.from({length:5},(_,i)=>({...candidate,id:'n'+i,text:'x'.repeat(440)}));
-  const packet=buildPacket({...incoming,text:'z'.repeat(1500)},five,context());
+test('full evidence fits beyond the old byte budgets and no candidate is silently dropped',()=>{
+  const five=Array.from({length:5},(_,i)=>({...candidate,id:'n'+i,text:'x'.repeat(5000)}));
+  const packet=buildPacket({...incoming,text:'z'.repeat(10000)},five,context());
   assert.equal(packet.kind,'packet');
-  assert.ok(packet.estimatedTokens<=8000);
+  assert.ok(packet.estimatedTokens>8000 && packet.estimatedTokens<=50_000);
   assert.equal(buildPacket(incoming,[...five,candidate],context()).kind,'defer');
-  assert.equal(buildPacket(incoming,[{...candidate,counterevidence:'ä'.repeat(401)}],context()).kind,'defer');
-  assert.equal(buildPacket({...incoming,text:'📁'.repeat(451)},[],context()).kind,'defer');
+  assert.equal(buildPacket(incoming,[{...candidate,counterevidence:'ä'.repeat(401)}],context()).kind,'packet');
+  assert.equal(buildPacket({...incoming,text:'📁'.repeat(32769)},[],context()).kind,'defer');
   assert.equal(buildPacket({...incoming,text:' '},[],context()).kind,'defer');
   assert.equal(buildPacket(incoming,[candidate,candidate],context()).kind,'defer');
 });

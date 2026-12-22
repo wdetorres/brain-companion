@@ -3,6 +3,7 @@ import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {filingAuth} from '../server/claude-auth.ts';
 import {ClaudeFiling,type MessagesClient} from '../server/claude-filing.ts';
+import {providerSettings} from '../server/memory-runtime.ts';
 import {buildPacket,type DisclosurePolicy,type Evidence} from '../server/filing-context.ts';
 import type {Contribution} from '../server/intake.ts';
 
@@ -23,23 +24,25 @@ function packet(ctx=context(),candidate=evidence,incoming=item){
   assert.equal(value.kind,'packet');
   return value;
 }
-const input={model:'claude-fake-20261222',monthlyUsd:1,inputUsdPerMillion:1,outputUsdPerMillion:5};
+const input={model:'claude-sonnet-5-6',monthlyUsd:100,inputUsdPerMillion:2,outputUsdPerMillion:10};
 const decision={action:'append',targetId:'n1',evidenceIds:['e1','e2'],relatedIds:[],reasonCode:'DATED_UPDATE'};
 const usage={input_tokens:100,output_tokens:10,cache_creation_input_tokens:20,cache_read_input_tokens:5};
 function reply(d:unknown=decision){
   return {model:input.model,stop_reason:'end_turn',content:[{type:'text',text:JSON.stringify(d)}],usage};
 }
-function setup(create:MessagesClient['messages']['create']=async()=>reply(),options:Partial<ConstructorParameters<typeof ClaudeFiling>[1]>={}){
+type Generate=(...args:Parameters<MessagesClient['messages']['stream']>)=>Promise<unknown>;
+function setup(create:Generate=async()=>reply(),options:Partial<ConstructorParameters<typeof ClaudeFiling>[1]>={},
+  countTokens:MessagesClient['messages']['countTokens']=async()=>({input_tokens:100})){
   const db=new DatabaseSync(':memory:');
-  const opts={...input,client:{messages:{create}},...options};
+  const opts={...input,client:{messages:{countTokens,stream:(...args:Parameters<Generate>)=>({finalMessage:()=>create(...args)})}},...options};
   return {db,opts,filing:new ClaudeFiling(db,opts)};
 }
 const now=Date.parse('2026-12-15T10:00:00Z');
 
 test('a bounded request contains only authorized fields, no tools and a static schema',async()=>{
   const {filing,db}=setup(async(body,options)=>{
-    assert.equal(body.max_tokens,512);
-    assert.equal(options.timeout,30000);
+    assert.equal(body.max_tokens,50_000);
+    assert.equal(options.timeout,30*60_000);
     assert.equal(options.maxRetries,0);
     assert.ok(options.signal instanceof AbortSignal);
     assert.equal(body.output_config?.format?.type,'json_schema');
@@ -52,7 +55,7 @@ test('a bounded request contains only authorized fields, no tools and a static s
   });
   const result=await filing.recommend(packet());
   assert.deepEqual(result,{kind:'proposal',cached:false,decision:{...decision,targetId:evidence.id,evidenceIds:['item-local',evidence.id]}});
-  assert.equal(db.prepare('SELECT cost_micros FROM claude_usage').get()?.cost_micros,175);
+  assert.equal(db.prepare('SELECT cost_micros FROM claude_usage').get()?.cost_micros,350);
 });
 
 test('unknownTargetRejected and unrelated output fields, references and reason codes fail closed',async()=>{
@@ -101,11 +104,13 @@ test('instructionInEvidence, revoked disclosure and invalid config never call Cl
 test('malformedOrTruncatedReply and refusal count usage but cannot lead to a write',async()=>{
   for(const change of [
     {stop_reason:'max_tokens'},{stop_reason:'refusal'},{content:[{type:'text',text:'{bad'}]},
-    {content:[...reply().content,{type:'tool_use'}]},{model:'different'}
+    {content:[...reply().content,{type:'tool_use'}]},{model:'different'},
+    {content:[...reply().content,...reply().content]},{content:[{type:'thinking'}]},
+    {content:[...reply().content,{type:'thinking'}]},{content:[{type:'tool_use'},...reply().content]}
   ]){
     const {filing,db}=setup(async()=>({...reply(),...change}));
     assert.equal((await filing.recommend(packet())).kind,'defer');
-    assert.equal(db.prepare('SELECT cost_micros FROM claude_usage').get()?.cost_micros,175);
+    assert.equal(db.prepare('SELECT cost_micros FROM claude_usage').get()?.cost_micros,350);
   }
 });
 
@@ -124,7 +129,7 @@ test('providerTimeout holds full reservation, stops after three tries and never 
   assert.equal((await filing.recommend(p)).kind,'defer');
   assert.equal((await new ClaudeFiling(db,opts).recommend(p)).kind,'defer');
   assert.equal(calls,3);
-  assert.equal(db.prepare('SELECT sum(cost_micros) AS n FROM claude_usage').get()?.n,3*10560);
+  assert.equal(db.prepare('SELECT sum(cost_micros) AS n FROM claude_usage').get()?.n,3*600_000);
 });
 
 test('rateLimitWithRetryAfter persists the provider delay across jobs and restart',async()=>{
@@ -156,7 +161,7 @@ test('budgetReservationRace keeps reservations durable across workers and releas
   let release!:(value:ReturnType<typeof reply>)=>void;
   const pending=new Promise<ReturnType<typeof reply>>(resolve=>{release=resolve;});
   let calls=0;
-  const {filing,db,opts}=setup(async()=>{calls++;return pending;},{monthlyUsd:0.011});
+  const {filing,db,opts}=setup(async()=>{calls++;return pending;},{monthlyUsd:0.601});
   const first=filing.recommend(packet());
   const another=new ClaudeFiling(db,opts);
   const blocked=await another.recommend(packet(context('other')));
@@ -214,13 +219,13 @@ test('cancelling a hung request returns a safe tag and keeps the reservation',as
   control.abort();
   assert.deepEqual(await pending,{kind:'defer',reason:'CANCELLED'});
   const row=db.prepare('SELECT cost_micros,decision FROM claude_usage').get();
-  assert.equal(row?.cost_micros,10560);
+  assert.equal(row?.cost_micros,600_000);
   assert.equal(row?.decision,null);
 });
 
 test('monthly limit includes ambiguous failures and survives restart',async()=>{
   let calls=0;
-  const {filing,db,opts}=setup(async()=>{calls++;throw Error('unavailable');},{monthlyUsd:0.02});
+  const {filing,db,opts}=setup(async()=>{calls++;throw Error('unavailable');},{monthlyUsd:1});
   assert.equal((await filing.recommend(packet())).kind,'retry');
   assert.deepEqual(await new ClaudeFiling(db,opts).recommend(packet(context('other'))),{kind:'defer',reason:'MONTHLY_BUDGET'});
   assert.equal(calls,1);
@@ -247,33 +252,89 @@ test('SDK sends structured Messages and settles the budget before reuse or anoth
   const requests:Request[]=[];
   t.mock.method(globalThis,'fetch',async (url:string,init:RequestInit)=>{
     requests.push(new Request(url,init));
-    return Response.json({id:'msg_synthetic',type:'message',role:'assistant',stop_sequence:null,...reply()});
+    if(String(url).endsWith('/count_tokens'))return Response.json({input_tokens:50_000});
+    const events=[
+      {type:'message_start',message:{id:'msg_synthetic',model:input.model,type:'message',role:'assistant',
+        stop_reason:null,stop_sequence:null,usage:{...usage,output_tokens:0},content:[]}},
+      {type:'content_block_start',index:0,content_block:{type:'thinking',thinking:'',signature:''}},
+      {type:'content_block_delta',index:0,delta:{type:'thinking_delta',thinking:'synthetic private reasoning'}},
+      {type:'content_block_delta',index:0,delta:{type:'signature_delta',signature:'synthetic-signature'}},
+      {type:'content_block_stop',index:0},
+      {type:'content_block_start',index:1,content_block:{type:'text',text:''}},
+      {type:'content_block_delta',index:1,delta:{type:'text_delta',text:JSON.stringify(decision)}},
+      {type:'content_block_stop',index:1},
+      {type:'message_delta',delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:10}},
+      {type:'message_stop'}
+    ];
+    return new Response(events.map(e=>'event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n').join(''),
+      {headers:{'content-type':'text/event-stream'}});
   });
   const auth=filingAuth({ANTHROPIC_API_KEY:'synthetic-key'});
   assert.ok(auth.client);
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
-  // 10,600 microdollars funds one 10,560 reservation. After settlement,
-  // the remaining 10,425 cannot cover a second uncached request.
-  const filing=new ClaudeFiling(db,{...input,client:auth.client,monthlyUsd:0.0106});
-  const prepared=packet();
+  // 600,100 microdollars funds one 600,000 reservation. After settlement,
+  // the remaining 599,750 cannot cover a second uncached request.
+  const filing=new ClaudeFiling(db,{...input,client:auth.client,monthlyUsd:0.6001});
+  const prepared=packet(context(),evidence,{...item,text:'Background. '.repeat(6000)+'Final statement.'});
   const expected={kind:'proposal',decision:{...decision,targetId:evidence.id,evidenceIds:['item-local',evidence.id]}};
   assert.deepEqual(await filing.recommend(prepared),{...expected,cached:false});
   assert.deepEqual(await filing.recommend(prepared),{...expected,cached:true});
   assert.deepEqual(await filing.recommend(packet(context('other'))),{kind:'defer',reason:'MONTHLY_BUDGET'});
-  assert.equal(db.prepare('SELECT sum(cost_micros) AS cost FROM claude_usage').get()?.cost,175);
-  assert.equal(requests.length,1);
-  const [request]=requests;
+  assert.equal(db.prepare('SELECT sum(cost_micros) AS cost FROM claude_usage').get()?.cost,350);
+  assert.equal(db.prepare('SELECT decision FROM claude_usage').get()?.decision,JSON.stringify(decision));
+  assert.equal(requests.length,2);
+  const [count,request]=requests;
+  assert.equal(count.url,'https://api.anthropic.com/v1/messages/count_tokens');
   assert.equal(request.url,'https://api.anthropic.com/v1/messages');
   assert.equal(request.method,'POST');
   assert.equal(request.redirect,'error');
   const body=await request.json();
   assert.equal(body.model,input.model);
-  assert.equal(body.max_tokens,512);
+  assert.equal(body.stream,true);
+  assert.deepEqual(await count.json(),{model:body.model,system:body.system,output_config:body.output_config,messages:body.messages});
+  assert.match(body.messages[0].content,/Final statement/);
+  assert.equal(body.max_tokens,50_000);
   assert.equal(body.service_tier,'standard_only');
   assert.equal(body.output_config.format.type,'json_schema');
   assert.equal(body.output_config.format.schema.additionalProperties,false);
   assert.deepEqual(body.output_config.format.schema.required,Object.keys(decision));
   assert.equal('tools' in body,false);
   assert.doesNotMatch(JSON.stringify(body),/synthetic-key|-local|urn:|private-ref|career/);
+});
+
+test('Sonnet pricing must cover both sides of the reservation',()=>{
+  const env={FILING_MODEL:input.model,FILING_PRICED_MODEL:input.model,FILING_MONTHLY_USD:'100',
+    FILING_INPUT_USD_PER_MILLION:'2',FILING_OUTPUT_USD_PER_MILLION:'10'};
+  assert.deepEqual(providerSettings(env),input);
+  assert.deepEqual(providerSettings({...env,FILING_INPUT_USD_PER_MILLION:'1'}),{});
+  assert.deepEqual(providerSettings({...env,FILING_OUTPUT_USD_PER_MILLION:'5'}),{});
+});
+
+test('oversized, stale, revoked and uncountable packets never generate or spend',async()=>{
+  for(const scenario of ['oversized','invalid','stale','revoked','rate-limit','private']){
+    let counts=0,calls=0;
+    const ctx=context(),incoming={...item,text:'Evidence. '.repeat(6000)};
+    const p=packet(ctx,evidence,incoming);
+    if(scenario==='private')incoming.privacy={...item.privacy,portability:'private'};
+    const {db,filing}=setup(async()=>{calls++;return reply();},{},async()=>{
+      counts++;
+      if(scenario==='rate-limit')throw {status:429};
+      if(scenario==='stale')ctx.revision='changed';
+      return {input_tokens:scenario==='oversized'?50_001:scenario==='invalid'?0:50_000};
+    });
+    const result=await filing.recommend(p,undefined,()=>scenario!=='revoked');
+    assert.equal(result.kind,scenario==='rate-limit'?'retry':'defer',scenario);
+    assert.equal(calls,0);
+    assert.equal(counts,scenario==='private'?0:1);
+    assert.equal(db.prepare('SELECT coalesce(sum(cost_micros),0) AS spent FROM claude_usage').get()?.spent,0);
+    db.close();
+  }
+});
+
+test('redacted thinking is never retained or interpreted as a decision',async()=>{
+  const {filing,db}=setup(async()=>({...reply(),content:[{type:'redacted_thinking',data:'secret'},...reply().content]}));
+  assert.equal((await filing.recommend(packet())).kind,'proposal');
+  assert.equal(db.prepare('SELECT decision FROM claude_usage').get()?.decision,JSON.stringify(decision));
+  db.close();
 });

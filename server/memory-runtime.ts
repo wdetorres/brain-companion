@@ -4,6 +4,7 @@ import type {Principal} from './policy.ts';
 import {z} from 'zod';
 import {filingAuth,probeFilingModel} from './claude-auth.ts';
 import {ClaudeFiling,validFilingModel} from './claude-filing.ts';
+import {inputLimit,outputLimit} from './filing-context.ts';
 import {InboxFiling} from './inbox-filing.ts';
 import {FilingWorker} from './filing-worker.ts';
 import {routesSchema} from './filing-rules.ts';
@@ -12,12 +13,14 @@ import {registerMemory} from './mcp-memory.ts';
 import {intakePolicySchema} from './policy.ts';
 import type {BrainStore} from './store.ts';
 
+const sonnet56='claude-sonnet-5-6';
 export function providerSettings(env:NodeJS.ProcessEnv){
   // Bind spend configuration to one specific model. Any incomplete or invalid
   // configuration disables external processing without disabling the Inbox.
   if(!validFilingModel(env.FILING_MODEL)||env.FILING_MODEL!==env.FILING_PRICED_MODEL)return {};
   const rates=[env.FILING_MONTHLY_USD,env.FILING_INPUT_USD_PER_MILLION,env.FILING_OUTPUT_USD_PER_MILLION].map(Number);
   if(!rates.every(n=>Number.isFinite(n)&&n>0))return {};
+  if(env.FILING_MODEL===sonnet56&&(rates[1]<2||rates[2]<10))return {};
   return {model:env.FILING_MODEL,
     monthlyUsd:rates[0],inputUsdPerMillion:rates[1],outputUsdPerMillion:rates[2]};
 }
@@ -42,11 +45,11 @@ export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,
   const controller=new AbortController();
   let worker:FilingWorker|undefined;
   let providerAuth='off',providerConfigured=false;
+  const settings=providerSettings(env);
   const mode=z.enum(['off','shadow','apply']).safeParse(env.FILING_MODE).data??'off';
   if(mode!=='off')try{
     const routes=routesSchema.parse(JSON.parse(env.FILING_ROUTES??'[]'));
     if(!routes.length)throw Error();
-    const settings=providerSettings(env);
     const auth=settings.model&&routes.some(r=>r.strategy==='claude')?filingAuth(env):undefined;
     worker=new FilingWorker(api,routes,new ClaudeFiling(store.db,{...settings,client:auth?.client}));
     providerAuth=auth?.method??'disabled';
@@ -65,7 +68,9 @@ export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,
   }
   store.filing={mode:worker||inbox?mode:'off',legacyInbox:!!inbox,schedule:'02:00 Asia/Manila',providerConfigured};
   console.info(JSON.stringify({event:'brain_engine',mode:store.filing.mode,legacyInbox:!!inbox,clients:new Set(policy.grants.map(g=>g.clientId)).size,
-    indexed:store.db.prepare('SELECT COUNT(*) AS n FROM note_index').get()?.n,providerConfigured,providerAuth}));
+    indexed:store.db.prepare('SELECT COUNT(*) AS n FROM note_index').get()?.n,providerConfigured,providerAuth,
+    ...(providerConfigured?{sonnet56:settings.model===sonnet56,inputLimit,outputLimit,monthlyUsd:settings.monthlyUsd,
+      inputUsdPerMillion:settings.inputUsdPerMillion,outputUsdPerMillion:settings.outputUsdPerMillion}:{})}));
   const startupSync=store.lastSync;
   let recovering:Promise<void>|undefined,filing:Promise<void>|undefined,local:Promise<void>|undefined;
   function tick(){

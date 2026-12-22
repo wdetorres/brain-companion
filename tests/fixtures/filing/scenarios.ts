@@ -66,11 +66,11 @@ export async function withStore<T>(privacy:Privacy,run:(f:Fixture)=>Promise<T>,p
     // Deliberately over-eager. The same append proposal challenges chronology,
     // source identity and private disclosure checks. No credentials or network.
     const model='claude-offline';
-    const client={messages:{create:async()=>{
+    const client={messages:{countTokens:async()=>({input_tokens:50}),stream:()=>({finalMessage:async()=>{
       calls++;
       const text=JSON.stringify({action:'append',reasonCode:'DATED_UPDATE',targetId:'n1',evidenceIds:['e1','e2'],relatedIds:[]});
       return {model,stop_reason:'end_turn',content:[{type:'text',text}],usage:{input_tokens:50,output_tokens:20}};
-    }}};
+    }})}};
     const adapter=new ClaudeFiling(api.db,{client,model,monthlyUsd:1,inputUsdPerMillion:1,outputUsdPerMillion:1});
     const worker=new FilingWorker(api,[{...route,strategy:provider?'claude':'verified_local'}],adapter);
     return await run({api,worker,vault,calls:()=>calls});
