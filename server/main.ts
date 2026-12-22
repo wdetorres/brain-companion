@@ -1,3 +1,4 @@
+import { migrateServiceLedger } from './upgrade-ledger.ts';
 import { protectUpgrade, inventory } from './migration.ts';
 import { intakePolicySchema } from './policy.ts';
 import { validateRuntimeConfig, authConfig } from './config.ts';
@@ -30,7 +31,11 @@ if(live && upgrade){
     const result=await protectUpgrade(vault,statePath,upgrade);
     if(!result||result.databases!==2||!result.files)throw Error('Existing service snapshot incomplete');
     console.info(JSON.stringify({event:'brain_backup_verified',...result}));
-  }catch{throw Error('Preflight backup failed. No migration performed. Check disk and state paths.');}
+    if(process.env.BRAIN_RECONCILE_SNAPSHOT===upgrade){
+      const summary=migrateServiceLedger(statePath,vault,upgrade);
+      console.info(JSON.stringify({event:'brain_migration',...summary}));
+    }
+  }catch{throw Error('Upgrade verification failed before service startup. Check the snapshot and reconciliation state.');}
 }
 const authDb = live ? new DatabaseSync(resolve(statePath,'auth.sqlite')) : undefined;
 const auth = authSettings && authDb ? await createAuthService(authDb, authSettings) : undefined;
