@@ -3,7 +3,7 @@ import type { Stats } from 'node:fs';
 import { resolve, relative, dirname, posix, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parse } from 'yaml';
-import { hasProhibitedMaterial, isManagedMemory } from './policy.ts';
+import { hasProhibitedMaterial, isManagedMemory, safeSource } from './policy.ts';
 import { createNoteResolver } from '../src/links.ts';
 import { categories, type MemoryCategory } from '../src/shared.ts';
 import type { Note, Source } from '../src/shared.ts';
@@ -51,6 +51,7 @@ export function parseNote(path:string, markdown:string, modifiedAt:string):Note 
   const privacy={sensitivity,portability,scope,containsClientData:meta.contains_client_data};
   const body=fm?markdown.slice(fm[0].length):markdown;
   const sources:Source[]=Array.isArray(meta.sources)?meta.sources.filter((s:any)=>s&&typeof s.title==='string'&&typeof s.uri==='string'&&typeof s.observedAt==='string'):[];
+  if('sources' in meta&&(!Array.isArray(meta.sources)||meta.sources.length!==sources.length||sources.some(s=>!safeSource(s.uri))))invalidPrivacy=true;
   const ordinaryPath = !path.split('/').some(p=>p.startsWith('_')||/^(AGENTS|BRAIN|CONTEXT|PARA|SKILL|CLAUDE|GEMINI|README)\.md$/i.test(p));
   const eligible = ordinaryPath && !invalidPrivacy && !isManagedMemory(path) && !hasProhibitedMaterial(markdown);
   const privatePersonalStorage = eligible && scope==='personal' && sensitivity==='high' && portability==='private' && meta.contains_client_data===false;

@@ -63,7 +63,17 @@ export class BrainStore {
     if(!p || labels.containsClientData!==false || !sources.length)return false;
     const check=action==='read'?canRead:action==='file'?canFile:action==='jev'?canSendToJev:undefined;
     return [...sources,...note.sources].every(({uri})=>check?check(p,uri,labels as Labels,this.intakePolicy!)
-      :canStoreInbox(p,uri,labels as Labels,this.intakePolicy!).allowed);
+      :this.privateAdmission(p,uri,labels as Labels));
+  }
+  private privateAdmission(p:Principal,uri:string,labels:Labels){
+    const gate=canStoreInbox(p,uri,labels,this.intakePolicy!);
+    return gate.allowed&&gate.zone==='private'&&canRead(p,uri,labels,this.intakePolicy!);
+  }
+  private assertRetry(op:Operation){
+    const origin=this.origin(op.id);
+    if(!this.readableOperation(op)||(this.principal&&origin&&
+      (this.principal.userId!==origin.userId||this.principal.clientId!==origin.clientId)))throw new RetentionDenied();
+    this.assertOperation(op,this.principal);
   }
   private assertStorage(note:Note,sources:Source[],principal:Principal|undefined,file=false){
     if(!sources.length || sources.some(s=>!safeSource(s.uri)||hasProhibitedMaterial(s.title)||hasProhibitedMaterial(s.excerpt??'')) ||
@@ -403,7 +413,8 @@ export class BrainStore {
       const assessment=await this.connectionJudge(source,target);
       this.saveConnection({id,source:path,target:target.path,sourceRevision:source.revision,targetRevision:target.revision,status:assessment.useful?'proposed':'dismissed',assessment});
     }
-    await this.scan();return this.connections().filter(c=>c.source===path&&c.status==='proposed');
+    const visible=new Set((await this.scan()).filter(n=>this.readable(n)).map(n=>n.path));
+    return this.connections().filter(c=>c.source===path&&c.status==='proposed'&&visible.has(c.source)&&visible.has(c.target));
   });}
   reviewConnection(id:string,action:'accept'|'dismiss',actor='Owner'):Promise<Connection>{return this.exclusive(async()=>{
     z.string().min(1).max(128).parse(id);z.enum(['accept','dismiss']).parse(action);
@@ -545,7 +556,7 @@ export class BrainStore {
       }
     }
     const affected=undoLinkChanges(notes,undo.files,original.promotion?{from:original.path,to:original.promotion.sourcePath,retainsFrom:original.promotion.destinationBefore!==undefined}:undefined);
-    if(affected.length){op.status='needs_attention';op.reason='Undo would change resolved links; review: '+affected.slice(0,10).join(', ');return finish();}
+    if(affected.length){op.status='needs_attention';op.reason='Undo would change resolved links'+(this.principal?'':'; review: '+affected.slice(0,10).join(', '));return finish();}
     undo.started=true;op.status='pending';op.reason='Undo journaled';finish();
     try{
       for(const file of undo.files){
@@ -568,7 +579,7 @@ export class BrainStore {
     if(this.writeMode==='direct'&&input.sources.some(s=>!s.excerpt?.trim()))throw Error('Promotion requires verified source excerpts');
     const fingerprint=revision(JSON.stringify({...input,claimToken:undefined,assessment:input.assessment?{...input.assessment,claimToken:undefined}:undefined}));
     const existing=this.db.prepare('SELECT fingerprint,payload FROM operations WHERE idem=?').get(input.idempotencyKey);
-    if(existing){if(existing.fingerprint!==fingerprint)throw Error('Idempotency key reused with different content');const prior:Operation=JSON.parse(existing.payload as string);this.assertOperation(prior,this.principal);await this.scan();return this.operationRecord(prior.id)!;}
+    if(existing){if(existing.fingerprint!==fingerprint)throw Error('Idempotency key reused with different content');const prior:Operation=JSON.parse(existing.payload as string);this.assertRetry(prior);await this.scan();return this.operationRecord(prior.id)!;}
     if((this.writeMode==='inbox-first'?!isCaptureInbox(input.sourcePath):folderFor(input.sourcePath)!=='inbox')||!['projects','areas','resources'].includes(folderFor(input.path)))throw Error('Promotion must file an Inbox note into Projects, Areas or Resources');
     const sourcePath=await safePath(this.vault,input.sourcePath,true),target=await safePath(this.vault,input.path,true);
     if(!(await stat(dirname(target))).isDirectory())throw Error('Destination folder must already exist');
@@ -588,7 +599,7 @@ export class BrainStore {
     if(source.revision!==input.expectedRevision){op.reason='Source revision changed; inspect and claim current work';return finish();}
     if((previous?.revision??null)!==(input.expectedDestinationRevision??null)){op.reason='Destination revision changed; inspect before promoting';return finish();}
     if(this.writeMode==='inbox-first'&&source.markdown!==input.markdown)throw Error('Promotion must use the exact staged Markdown; update the Inbox note first');
-    const affected=promotionLinkChanges(notes,source,destination);if(affected.length){op.reason='Promotion would change resolved links; review: '+affected.slice(0,10).join(', ');return finish();}
+    const affected=promotionLinkChanges(notes,source,destination);if(affected.length){op.reason='Promotion would change resolved links'+(this.principal?'':'; review: '+affected.slice(0,10).join(', '));return finish();}
     if(!this.accept.has('promote')){op.reason='Automatic promotion is not enabled';return finish();}
     op.category=destination.category||source.category;
     if(revision(await readFile(sourcePath,'utf8'))!==input.expectedRevision){op.reason='Source changed before promotion';return finish();}guard();
@@ -613,7 +624,7 @@ export class BrainStore {
     const input=rememberSchema.parse(raw), proposed=this.assertCandidate(input,!isCaptureInbox(input.path));
     if(this.writeMode==='inbox-first'&&!isCaptureInbox(input.path))throw Error('Stage permanent changes in 00 Inbox/ before promoting');const target=await safePath(this.vault,input.path,true);const fingerprint=revision(JSON.stringify({...input,assessment:input.assessment?{...input.assessment,claimToken:undefined}:undefined}));
     const existing=this.db.prepare('SELECT payload,fingerprint FROM operations WHERE idem=?').get(input.idempotencyKey);
-    if(existing){if(existing.fingerprint!==fingerprint)throw Error('Idempotency key reused with different content');const op:Operation=JSON.parse(existing.payload as string);this.assertOperation(op,this.principal);if(op.status==='pending'){await this.scan();return this.operationRecord(op.id)!;}return op;}
+    if(existing){if(existing.fingerprint!==fingerprint)throw Error('Idempotency key reused with different content');const op:Operation=JSON.parse(existing.payload as string);this.assertRetry(op);if(op.status==='pending'){await this.scan();return this.operationRecord(op.id)!;}return op;}
     const notes=await this.scan();const current=notes.find(n=>n.path===input.path);
     this.assertTransition(current,proposed,input.sources,!isCaptureInbox(input.path));
     const assessed=this.useAssessment(input,actor,notes);

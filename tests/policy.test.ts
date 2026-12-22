@@ -158,3 +158,19 @@ test('a permitted historical hold becomes inspectable for source verification wi
     await assert.rejects(store.inspect(c.path),/not found/i);
   });
 });
+
+test('no synced restricted file, malformed embedded provenance or retry without read access',async t=>{
+  const f=await fixture(t);
+  let store=f.reopen(intakePolicySchema.parse({...policy,grants:[{...grant,actions:['read','inbox','restricted']}]}));
+  await store.asPrincipal(writer,async()=>{
+    await assert.rejects(store.remember(candidate('career','unclassified'),'test'),denied);
+    const input=candidate();
+    for(const yaml of ['sources: [invalid]','sources: [{title: Other, uri: "urn:other:value", observedAt: date}]']){
+      await assert.rejects(store.remember({...input,markdown:input.markdown.replace('confidence: low',yaml)},'test'),denied);
+    }
+    await store.remember(input,'test');
+  });
+  store=f.reopen(intakePolicySchema.parse({...policy,grants:[{...grant,actions:['inbox']}]}));
+  await assert.rejects(store.asPrincipal(writer,()=>store.remember(candidate(),'test')),denied);
+  assert.equal(store.db.prepare('SELECT COUNT(*) n FROM operations').get()?.n,1);
+});
