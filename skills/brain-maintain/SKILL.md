@@ -15,7 +15,7 @@ Use only bounded `search` and `inspect`. Report observed coverage, sync observat
 
 ## Legacy maintenance
 
-Limit any authorized changes to legacy-owned records. Keep private synthesis out of Jev. In Inbox-first mode stage permanent link edits as separate exact Markdown changes under the legacy capture contract.
+Check `brain_status.filing.legacyInbox` and the original operation's ownership. For automatic stages, report the observed `filingResult` and any pending links within scope. Never claim, promote, refile or repair them. Preserve client-owned procedures for manual stages and earlier servers. In Inbox-first mode stage explicitly authorized permanent link edits separately. Supply `filingIntent: "manual"` only when the flag is true and the schema supports it. Keep private synthesis out of Jev.
 
 Discover tools, call `brain_status`, and read `brain://policy`. If resources are unavailable, inspect `BRAIN.md`, `AGENTS.md`, `CONTEXT.md` and `PARA.md` plus the relevant owner maintenance contract. Reuse current policy already read in this session. Missing tools or runtime access are limitations to report, not permission to substitute another procedure.
 

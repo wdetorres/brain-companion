@@ -20,7 +20,7 @@ export function memoryFor(store:BrainStore){
   }
   return api;
 }
-const guidance='Search the Inbox and filed evidence. Inspect and cite the strongest sources. Preserve scope, uncertainty and dates. Save only authorized summaries. No credentials, personal identifiers, restricted documents or raw client data. A recorded receipt is searchable but still awaiting file verification. Only inbox or filed confirms a file. Edited or historical results require checking current evidence before checkpointing. Never change a privacy label to enable a tool. Retry uncertain deliveries with the exact same request and key. Do not choose folders or promote.';
+const guidance='Search the Inbox and filed evidence. Inspect and cite the strongest sources. Preserve scope, uncertainty and dates. Save only authorized summaries. No credentials, personal identifiers, restricted documents or raw client data. A recorded receipt is searchable but still awaiting file verification. Only inbox or filed confirms a file. Edited or historical results require checking current evidence before checkpointing. Never change a privacy label to enable a tool. Retry uncertain deliveries with the exact same request and key. The service owns daily filing and links. Do not choose folders or promote. A held Inbox item remains searchable.';
 const receipt=z.object({status:z.string(),memoryId:z.string(),operationId:z.string(),path:z.string().optional(),revision:z.string(),searchable:z.boolean(),filing:z.string(),deviceSync:z.literal('unconfirmed')});
 const searchResult=z.object({items:z.array(z.object({memoryId:z.string(),status:z.string(),excerpt:z.string()}).passthrough()),coverage:z.string(),lastSync:z.string().nullable(),nextCursor:z.string().nullable()});
 const item=z.object({memoryId:z.string(),status:z.string(),text:z.string()}).passthrough();
@@ -42,7 +42,7 @@ export function memoryMcp(api:Intake,p:Principal){
   const read=active&&grants.some(g=>g.actions.includes('read'));
   const instructions=guidance+' Contract '+api.policy.version+'. '+(active?JSON.stringify(grants.map(({sources,scopes,actions})=>({sources,scopes,actions}))):'No access.');
   return createMcpHandler(()=>{
-    const server=new McpServer({name:'brain-companion',version:'2.0.0'},{instructions});
+    const server=new McpServer({name:'brain-companion',version:'2.1.0'},{instructions});
     server.registerResource('policy','brain://policy',{mimeType:'text/plain'},async uri=>({contents:[{uri:uri.href,text:instructions}]}));
     if(write)server.registerTool('remember',{description:'Record one permitted contribution. Keep its source reference, confidence and privacy. No destination needed.',inputSchema:contribution,outputSchema:receipt,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false}},
       input=>invoke(receipt,()=>api.remember(p,input)));

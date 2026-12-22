@@ -9,7 +9,19 @@
 
 ## Legacy outcomes
 
-Retain the lane's existing source, stage, parent and link checks. For an assessed write inspect the operation's `assessment.id` and verify the assessment's `progress.resolution.operationId` points back to that operation. Report both IDs without claim tokens. Keep the checkpoint pending on any mismatch. Skip Jev for approved private synthesis. In Inbox-first mode check the exact stage and destination revisions before promotion. The automatic acceptance settings below concern direct writes.
+For an assessed write inspect the operation's `assessment.id` and verify the assessment's `progress.resolution.operationId` points back to that operation. Report both IDs without claim tokens. Keep the checkpoint pending on any mismatch. Skip Jev for approved private synthesis.
+
+### Automatic Inbox delivery
+
+Only use this route in Inbox-first mode with `brain_status.filing.legacyInbox` true and an explicit `filingIntent: "auto"` on the new operation.
+
+1. Match `inspect(operationId)` to the original receipt. Require `applied`, the same operation ID, automatic intent, new Inbox path, revision and source pointers. Check `inspect(path)` and a bounded local `search` hit against the same path, revision, source URI and observation date. Verify the saved claim, confidence and privacy. On missing, moved or divergent evidence, leave delivery pending. Never infer delivery from a new path or retry with a different key.
+2. Report the verified Inbox path, operation ID and revision. The service owns filing. Never promote this stage. If present, `filingResult` describes later processing. Distinguish `filed`, `held` and `link_pending`. No result establishes device sync.
+3. Only an explicitly switched collector may use that verified receipt without parent navigation. Preserve source ownership, access, budget and required assessment checks. Persist its external checkpoint before acknowledging the exact marker. Check client, policy revision, token and source revision at both steps. Never advance past a gap. Keep unavailable, refused or unverified work pending. Scheduled MCP-only jobs cannot use local bookkeeping.
+
+### Manual stages and earlier servers
+
+Retain the assigned source, stage, parent and link checks. Before authorized Inbox-first promotion, check the exact stage and destination revisions. The automatic acceptance settings below concern direct writes.
 
 | Result | Meaning and next action |
 |---|---|
@@ -28,4 +40,4 @@ For revision conflicts, re-inspect and reconcile against actual current text. Ne
 
 Checkpoint only after a complete source review and all required writes/readback/bookkeeping succeed, or after a verified no-capture outcome under the source owner's rules. Failed/held captures, partial pagination, inaccessible sources and exhausted budgets remain pending. A stale queue token must not acknowledge a newer source event.
 
-Assessment retries reuse the exact assessment key/payload and stored result; no extra Jev call is made. Resume via `inspect(assessmentId)` and the shared work claim. Commit retries keep the exact commit key, content, sources, assessment ID and reason; only a newly reclaimed lease token may change. An applied primary commit resolves its assessment once. A changed final draft/context keeps the original feedback visibly labeled; related parent writes do not inherit its scores. A staged candidate needs no extra Inbox copy. Only genuine unresolved evidence/routing merits an authorized Inbox save with a truthful `review_reason`.
+Assessment retries reuse the exact assessment key/payload and stored result; no extra Jev call is made. Resume via `inspect(assessmentId)` and the shared work claim. Commit retries keep the exact commit key, content, sources, assessment ID and reason; only a newly reclaimed lease token may change. An applied primary commit resolves its assessment once. A changed final draft/context keeps the original feedback visibly labeled; related parent writes do not inherit its scores. A staged candidate needs no extra Inbox copy. Use `review_reason` only when an authorized stage is actually held.
