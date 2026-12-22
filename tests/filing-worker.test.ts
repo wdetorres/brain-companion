@@ -32,7 +32,7 @@ async function fixture(t:TestContext,portable=false){
   await write(hub,body);
   let calls=0;
   const worker=new FilingWorker(api,[route],{recommend:async()=>{calls++;throw Error('offline')}});
-  return {api,store,c,worker,write,read,body,calls:()=>calls,restart:()=>{store.close();store=new BrainStore(options);return new Intake(store,policy);}};
+  return {root,api,store,c,worker,write,read,body,calls:()=>calls,restart:()=>{store.close();store=new BrainStore(options);return new Intake(store,policy);}};
 }
 
 test('private local routing, two-way links, restart and daily single writer',async t=>{
@@ -219,4 +219,31 @@ test('a file removed in Sync cannot confirm a new checkpoint and the journal rem
   await f.store.index.refresh();
   assert.equal(f.api.inspect(p,{memoryId:r.memoryId}).status,'historical');
   assert.equal(f.api.search(p,{query:'issuer'}).items[0].status,'historical');
+});
+
+test('an outstanding OIDC exchange cannot block Inbox saves or startup', {timeout:5000},async t=>{
+  const f=await fixture(t);
+  const token=join(f.root,'test-identity');
+  await writeFile(token,'synthetic');
+  let notify!:()=>void,release!:(res:Response)=>void;
+  const started=new Promise<void>(resolve=>{notify=resolve;});
+  const response=new Promise<Response>(resolve=>{release=resolve;});
+  const calls=t.mock.method(globalThis,'fetch',async ()=>{notify();return response;});
+  const stop=await startMemoryRuntime(f.store,{
+    BRAIN_MEMORY_POLICY:JSON.stringify(policy),FILING_MODE:'shadow',
+    FILING_ROUTES:JSON.stringify([{...route,strategy:'claude'}]),
+    FILING_MODEL:'claude-test',FILING_PRICED_MODEL:'claude-test',FILING_MONTHLY_USD:'1',
+    FILING_INPUT_USD_PER_MILLION:'1',FILING_OUTPUT_USD_PER_MILLION:'1',
+    ANTHROPIC_SERVICE_ACCOUNT_ID:'test-account',ANTHROPIC_FEDERATION_RULE_ID:'test-rule',
+    ANTHROPIC_ORGANIZATION_ID:'test-org',ANTHROPIC_WORKSPACE_ID:'test-workspace',ANTHROPIC_IDENTITY_TOKEN_FILE:token
+  });
+  try{
+    await started;
+    assert.equal((await f.api.remember(p,f.c)).status,'inbox');
+    assert.equal(calls.mock.callCount(),1);
+    assert.equal(f.api.db.prepare('SELECT count(*) AS n FROM claude_usage').get()?.n,0);
+  }finally{
+    release(new Response(null,{status:401}));
+    await stop();
+  }
 });

@@ -1,4 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
 import type {MessageCreateParamsNonStreaming} from '@anthropic-ai/sdk/resources/messages';
 import type {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
@@ -8,7 +7,7 @@ import {defer,digest,outputLimit,preparePacket,type Deferred,type Packet,type Pr
 export type MessagesClient = {
   messages:{create:(body:MessageCreateParamsNonStreaming,opts:{timeout:number;maxRetries:number;signal:AbortSignal})=>Promise<unknown>};
 };
-export type ClaudeOptions = Prices & {apiKey?:string; model?:string; client?:MessagesClient; now?:()=>number};
+export type ClaudeOptions = Prices & {model?:string; client?:MessagesClient; now?:()=>number};
 export type Decision = z.infer<typeof decisionSchema>;
 export type DecisionResult = {kind:'proposal';decision:Decision;cached:boolean}|Retry|Deferred;
 
@@ -81,6 +80,10 @@ function failure(error:unknown,attempt:number,now:number):Retry|Deferred {
   return {kind:'retry',reason,retryAt};
 }
 
+export function validFilingModel(model?:string):model is string{
+  return !!model && /^claude-[a-z\d-]{1,100}$/.test(model) && !model.endsWith('-latest');
+}
+
 export class ClaudeFiling {
   private readonly budget:FilingBudget;
   private readonly client?:MessagesClient;
@@ -92,17 +95,13 @@ export class ClaudeFiling {
     this.now=options.now??Date.now;
     this.model=options.model;
     this.client=options.client;
-    if(!this.client && options.apiKey?.trim()){
-      this.client=new Anthropic({apiKey:options.apiKey,baseURL:'https://api.anthropic.com',fetchOptions:{redirect:'error'},
-        timeout,maxRetries:0,logLevel:'off',openTelemetry:false});
-    }
   }
 
   async recommend(packet:Packet,signal?:AbortSignal):Promise<DecisionResult>{
     const ctx=preparePacket(packet);
     if(ctx.kind==='defer')return ctx;
     const {model,client}=this;
-    if(!client || !model || !/^claude-[a-z\d-]{1,100}$/.test(model) || model.endsWith('-latest'))return defer('CLAUDE_DISABLED');
+    if(!client || !validFilingModel(model))return defer('CLAUDE_DISABLED');
     if(signal?.aborted)return defer('CANCELLED');
     const cacheKey=digest([ctx.contextKey,model,promptVersion,schemaVersion,system,output_config]);
     const slot=this.budget.reserve({cacheKey,model,promptVersion,schemaVersion,

@@ -37,7 +37,16 @@ FILING_ROUTES='[{"system":"example","scope":"career","sourcePrefix":"urn:example
 
 Use JSON values without shell quotes in the hosting control panel. Both routes require a unique existing hub with matching scope, portability, sensitivity and explicit non-client classification. An explicitly approved `acceptPortableIntoPrivateHub` allows a portable contribution to link to a same-scope private hub. Approve the path for that link before enabling this setting. The hub body never enters a prompt.
 
-Set `ANTHROPIC_API_KEY` in private service settings. Set `FILING_MODEL` and `FILING_PRICED_MODEL` to the same reviewed model ID. Configure positive `FILING_MONTHLY_USD`, `FILING_INPUT_USD_PER_MILLION` and `FILING_OUTPUT_USD_PER_MILLION`. Use upper-bound rates for all enabled features and review [provider pricing](https://platform.claude.com/docs/en/about-claude/pricing) before changing models. A missing key, unpriced model or exhausted allocation pauses provider work. Maintain an independent provider-side spend limit. Service accounting cannot see other users of a provider account.
+## Claude authentication and budget
+
+Choose one authentication method in private service settings.
+
+- For [Render OIDC](https://render.com/docs/oidc), scope the Anthropic federation rule to the intended service and workspace. Set `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID`, then redeploy. Leave `ANTHROPIC_IDENTITY_TOKEN_FILE` to Render. The SDK reads the rotating file on each exchange and keeps the access token in memory. Remove static API keys and bearer tokens before switching.
+- For key-based deployments, set only `ANTHROPIC_API_KEY`.
+
+With an enabled Claude route and valid pricing, check the startup event `brain_engine` for `providerAuth`. Incomplete or conflicting OIDC settings disable the provider. A configured OIDC client looks up the selected model in the background once per startup. A `brain_claude_auth` status of `verified` confirms token exchange and model metadata access. This check sends no prompt and does not test paid inference. For `exchange_failed`, review the federation rule and Anthropic authentication events. For `model_lookup_failed` or `model_mismatch`, verify workspace access and the model ID. The lookup never gates Inbox writes or local filing.
+
+Set `FILING_MODEL` and `FILING_PRICED_MODEL` to the same reviewed model ID. Configure positive `FILING_MONTHLY_USD`, `FILING_INPUT_USD_PER_MILLION` and `FILING_OUTPUT_USD_PER_MILLION`. Use upper-bound rates for all enabled features and review [provider pricing](https://platform.claude.com/docs/en/about-claude/pricing) before changing models. Missing credentials, an unpriced model or an exhausted allocation pause provider work. Maintain an independent provider-side spend limit. Service accounting cannot see other users of a provider account.
 
 ## Context and operations
 
