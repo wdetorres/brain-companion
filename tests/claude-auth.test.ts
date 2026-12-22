@@ -3,7 +3,9 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test,{type TestContext} from 'node:test';
-import {filingAuth,probeOidc} from '../server/claude-auth.ts';
+import {startMemoryRuntime} from '../server/memory-runtime.ts';
+import {BrainStore} from '../server/store.ts';
+import {filingAuth,probeFilingModel} from '../server/claude-auth.ts';
 
 const model='claude-test';
 const ids={ANTHROPIC_ORGANIZATION_ID:'test-org',ANTHROPIC_WORKSPACE_ID:'test-workspace',
@@ -17,7 +19,7 @@ async function fixture(t:TestContext){
   assert.equal(auth.method,'oidc');
   assert.ok(auth.client);
   const client=auth.client;
-  return {path,client,probe:()=>probeOidc(client,model,new AbortController().signal)};
+  return {path,client,probe:()=>probeFilingModel(client,model,new AbortController().signal)};
 }
 
 test('missing or ambiguous credentials never start the SDK or fall back to a key',()=>{
@@ -85,8 +87,44 @@ test('explicit API key deployments still use the pinned API without federation',
   const auth=filingAuth({ANTHROPIC_API_KEY:'example-only'});
   assert.equal(auth.method,'api_key');
   assert.ok(auth.client);
-  await auth.client.models.retrieve(model);
+  assert.deepEqual(await probeFilingModel(auth.client,model,new AbortController().signal),{status:'verified'});
+  assert.equal(requests[0].method,'GET');
+  assert.equal(requests[0].body,null);
+  assert.equal(requests[0].redirect,'error');
   assert.equal(requests.length,1);
   assert.equal(requests[0].headers.get('authorization'),'Bearer example-only');
   assert.equal(requests[0].url,'https://api.anthropic.com/v1/models/'+model);
+});
+
+test('runtime probes an enabled API key route once and logs only safe status fields',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'auth-runtime-'));
+  const store=new BrainStore({vault:join(dir,'vault'),data:join(dir,'data'),writeMode:'inbox-first',
+    judge:async()=>{throw Error('offline');}});
+  t.after(async()=>{store.close();await rm(dir,{force:true,recursive:true});});
+  const route={sourcePrefix:'urn:test:',system:'issuer',scope:'career',hub:'02 Areas/Career/Hub.md',strategy:'claude'};
+  const env={BRAIN_MEMORY_POLICY:JSON.stringify({version:'v2',ownerId:'test-owner',grants:[{clientId:'test',profile:'v2',
+    sources:['urn:test:'],scopes:['career'],content:'approved_synthesis',actions:['read','inbox','file','claude']}]}),
+    FILING_MODE:'shadow',FILING_ROUTES:JSON.stringify([route]),FILING_MODEL:model,FILING_PRICED_MODEL:model,
+    FILING_MONTHLY_USD:'1',FILING_INPUT_USD_PER_MILLION:'1',FILING_OUTPUT_USD_PER_MILLION:'1',ANTHROPIC_API_KEY:'synthetic-key'};
+  const requests:Request[]=[],logs:string[]=[];
+  t.mock.method(console,'info',(line:string)=>{logs.push(line);});
+  t.mock.method(globalThis,'fetch',async (url:string,init:RequestInit)=>{
+    requests.push(new Request(url,init));
+    return Response.json({error:{message:'synthetic-error'}},{status:403,headers:{'request-id':'synthetic-id'}});
+  });
+  for(const override of [{FILING_MODE:'off'},{FILING_MONTHLY_USD:'0'},
+    {FILING_ROUTES:JSON.stringify([{...route,strategy:'verified_local'}])}]){
+    const stop=await startMemoryRuntime(store,{...env,...override});
+    await stop();
+  }
+  assert.equal(requests.length,0);
+  const stop=await startMemoryRuntime(store,env);
+  try{
+    const events=()=>logs.map(line=>JSON.parse(line)).filter(row=>row.event==='brain_claude_auth');
+    await t.waitFor(()=>assert.equal(events().length,1),{timeout:1000});
+    assert.deepEqual(events(),[{event:'brain_claude_auth',method:'api_key',status:'model_lookup_failed',httpStatus:403}]);
+    assert.doesNotMatch(logs.join(' '),/synthetic|claude-test/);
+    assert.deepEqual(requests.map(r=>[r.method,r.url,r.body]),[['GET','https://api.anthropic.com/v1/models/'+model,null]]);
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM claude_usage').get()?.n,0);
+  }finally{await stop();}
 });

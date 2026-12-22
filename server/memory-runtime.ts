@@ -2,8 +2,9 @@ import {pilotPolicy} from './pilot.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Principal} from './policy.ts';
 import {z} from 'zod';
-import {filingAuth,probeOidc} from './claude-auth.ts';
+import {filingAuth,probeFilingModel} from './claude-auth.ts';
 import {ClaudeFiling,validFilingModel} from './claude-filing.ts';
+import {InboxFiling} from './inbox-filing.ts';
 import {FilingWorker} from './filing-worker.ts';
 import {routesSchema} from './filing-rules.ts';
 import {Intake} from './intake.ts';
@@ -50,25 +51,39 @@ export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,
     worker=new FilingWorker(api,routes,new ClaudeFiling(store.db,{...settings,client:auth?.client}));
     providerAuth=auth?.method??'disabled';
     providerConfigured=!!auth?.client;
-    if(auth?.method==='oidc'&&auth.client&&settings.model){
-      void probeOidc(auth.client,settings.model,controller.signal).then(result=>{
-        if(!controller.signal.aborted)console.info(JSON.stringify({event:'brain_claude_auth',method:'oidc',...result}));
+    if(auth?.client&&settings.model){
+      void probeFilingModel(auth.client,settings.model,controller.signal).then(result=>{
+        if(!controller.signal.aborted)console.info(JSON.stringify({event:'brain_claude_auth',method:auth.method,...result}));
       });
     }
   }catch{console.warn(JSON.stringify({event:'filing_disabled',reason:'invalid_configuration'}));}
 
-  console.info(JSON.stringify({event:'brain_engine',mode:worker?mode:'off',clients:new Set(policy.grants.map(g=>g.clientId)).size,
+  let inbox:InboxFiling|undefined;
+  if(mode==='apply'&&pilot&&active&&env.BRAIN_INBOX_FILING){
+    try{inbox=new InboxFiling(store,env.BRAIN_INBOX_FILING,active);}
+    catch{console.warn(JSON.stringify({event:'brain_inbox_disabled',reason:'invalid_configuration'}));}
+  }
+  store.filing={mode:worker||inbox?mode:'off',legacyInbox:!!inbox,schedule:'02:00 Asia/Manila',providerConfigured};
+  console.info(JSON.stringify({event:'brain_engine',mode:store.filing.mode,legacyInbox:!!inbox,clients:new Set(policy.grants.map(g=>g.clientId)).size,
     indexed:store.db.prepare('SELECT COUNT(*) AS n FROM note_index').get()?.n,providerConfigured,providerAuth}));
-  let recovering:Promise<void>|undefined,filing:Promise<void>|undefined;
+  const startupSync=store.lastSync;
+  let recovering:Promise<void>|undefined,filing:Promise<void>|undefined,local:Promise<void>|undefined;
   function tick(){
     recovering??=api.recover().catch(()=>console.warn('Memory projection pending')).finally(()=>{recovering=undefined;});
+    if(env.SYNC_ENABLED==='true'&&(store.lastSync===startupSync||store.syncStatus!=='Last sync succeeded'))return;
+    if(inbox&&!local){
+      local=inbox.runDue(new Date(),controller.signal)
+        .then(summary=>{if(summary.processed)console.info(JSON.stringify({event:'brain_inbox_run',...summary}));})
+        .catch(()=>console.warn('Inbox filing interrupted')).finally(()=>{local=undefined;});
+    }
     if(worker&&!filing){
       filing=worker.runDue(owner,new Date(),mode,controller.signal)
-        .then(summary=>{if(summary.processed)console.info(JSON.stringify({event:'filing_run',mode,...summary}));})
+        .then(summary=>{if(summary.processed)console.info(JSON.stringify({event:'brain_filing_run',mode,...summary}));})
         .catch(()=>console.warn('Filing interrupted')).finally(()=>{filing=undefined;});
     }
   }
   tick();
-  const timer=setInterval(tick,60000).unref();
-  return async()=>{clearInterval(timer);controller.abort();await Promise.all([recovering,filing]);};
+  const catchup=setTimeout(tick,8000).unref();
+  const timer=setInterval(tick,61000).unref();
+  return async()=>{clearTimeout(catchup);clearInterval(timer);controller.abort();await Promise.all([recovering,filing,local]);};
 }

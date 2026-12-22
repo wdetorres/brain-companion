@@ -1,0 +1,210 @@
+import {posix} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {parse} from 'yaml';
+import {z} from 'zod';
+import {connectionMarkdown,createNoteResolver} from '../src/links.ts';
+import type {FilingResult,Note,Operation,WorkItem} from '../src/shared.ts';
+import {dayKey} from './filing-worker.ts';
+import {routesSchema} from './filing-rules.ts';
+import {hasProhibitedMaterial,managedNote,type Principal} from './policy.ts';
+import {promotionLinkChanges} from './promotion.ts';
+import type {BrainStore} from './store.ts';
+import {parseNote,revision,validatePath} from './vault.ts';
+
+const label=z.string().regex(/^[a-z0-9_-]{1,64}$/);
+const config=z.object({
+  routes:z.array(z.object({
+    scope:label,hubScope:label,sensitivity:z.enum(['normal','private','high','internal']),
+    hub:routesSchema.element.shape.hub
+  }).strict()).min(1).max(128),
+  approved:z.array(z.object({operationId:z.uuid(),revision:z.string().regex(/^[a-f0-9]{64}$/)}).strict()).max(100).default([])
+}).strict();
+type Settings=z.infer<typeof config>;
+type Plan={nonce:string;moveNonce?:string;id:string;job:string;hub:string;day:string;stage:string;target:string};
+type Actions=Parameters<Parameters<BrainStore['fileOne']>[0]>[0];
+class Hold extends Error{}
+function requireCheck(value:unknown,reason:string):asserts value{if(!value)throw new Hold(reason);}
+function boundary(note:Note,scope:string,sensitivity:string){
+  const p=note.privacy;
+  return p?.scope===scope&&p.sensitivity===sensitivity&&p.portability==='private'&&p.containsClientData===false
+    &&!note.invalidPrivacy&&!managedNote(note)&&!hasProhibitedMaterial(note.markdown);
+}
+function prepared(source:Note,notes:Note[],hub:string,day:string,pinned:boolean){
+  const header=source.markdown.slice(0,-source.body.length);
+  const fields=parse(header.split(/\r?\n/).slice(1,-2).join('\n'),{maxAliasCount:0});
+  requireCheck(fields?.status==='inbox'&&/^status: inbox\r?$/m.test(header)&&!fields.reviewed&&
+    (fields.confidence==='verified'||(pinned&&fields.confidence==='reported'))&&
+    (pinned||(!('review_reason' in fields)&&typeof fields.type==='string'&&
+      !/\b(?:uncertain|unconfirmed|conflicting|unverified|ignore previous|override instructions|system prompt)\b/i.test(source.body))),
+    'NEEDS_EVIDENCE');
+  requireCheck(source.body.trim()&&!source.unresolved.length,'CHECK_LINKS');
+  const resolver=createNoteResolver(notes);
+  // A revision-pinned migration may shorten explicit Inbox wikilinks only
+  // when both forms resolve to exactly the same page before the move.
+  let body=source.body;
+  if(pinned&&body.includes('[[00 Inbox/'))requireCheck(!body.includes(String.fromCharCode(96))&&!body.includes('~~~'),'CHECK_LINKS');
+  if(pinned)body=body.replace(/\[\[(00 Inbox\/([^/\]|#\n]+))(?=[\]|#])/g,(match,path,stem)=>{
+    const resolved=resolver(source.path,path);
+    return resolved&&resolver(source.path,stem)===resolved?'[['+stem:match;
+  });
+  if(!source.links.includes(hub))body+='\n\nParent: [['+hub.slice(0,-3)+']]\n';
+  return header.replace(/^status: inbox/m,'status: reviewed\nreviewed: '+day)
+    .replace(/^review_reason:/m,'inbox_review_reason:')+body;
+}
+
+// Original Inbox stages lack the immutable V2 envelope. Only an authenticated
+// create receipt can opt in. No model or network client is reachable here.
+export class InboxFiling {
+  private readonly store:BrainStore;
+  private readonly settings:Settings;
+  private readonly active:(p:Principal)=>boolean;
+  constructor(store:BrainStore,raw:string,active:(p:Principal)=>boolean){
+    this.store=store;this.settings=config.parse(JSON.parse(raw));this.active=active;
+    if(store.intakePolicy||store.writeMode!=='inbox-first'||!store.allowPrivateSynthesis)throw Error('Invalid filing policy');
+    store.pinnedInbox=op=>!op.filingIntent&&this.settings.approved.some(p=>p.operationId===op.id&&p.revision===op.revision);
+    store.db.exec(`CREATE TABLE IF NOT EXISTS inbox_filing(
+      job TEXT PRIMARY KEY, day TEXT NOT NULL, plan TEXT);
+      CREATE INDEX IF NOT EXISTS inbox_filing_day ON inbox_filing(day);`);
+  }
+  private receipt(key:string){
+    const row=this.store.db.prepare('SELECT payload FROM operations WHERE idem=?').get(key);
+    if(row)return JSON.parse(String(row.payload)) as Operation;
+  }
+  private async process(a:Actions,job:WorkItem,day:string,previous:Plan|undefined,signal?:AbortSignal){
+    const {store,settings}=this;
+    let plan=previous,op:Operation|undefined,moved:Operation|undefined;
+    const finish=(result:FilingResult)=>{
+      const save=store.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)');
+      for(const id of [job.id,op?.id,plan?.id])if(id)save.run('filing:'+id,JSON.stringify(result));
+      const pending=plan&&result.status!=='filed'?JSON.stringify(plan):null;
+      store.db.prepare('INSERT OR REPLACE INTO inbox_filing VALUES(?,?,?)').run(job.id,day,pending);
+      return result.status;
+    };
+    try{
+      const row=store.db.prepare(`SELECT i.clientId,i.userId,o.payload FROM intake_origins i JOIN operations o ON i.id=o.id
+        WHERE i.path=? AND i.revision=? AND i.governed=0 ORDER BY o.rowid DESC LIMIT 1`).get(job.path,job.revision);
+      requireCheck(row,'SOURCE_CHECK_REQUIRED');
+      const original:Operation=JSON.parse(String(row.payload));
+      op=original;
+      requireCheck(original.status==='applied'&&original.path===job.path&&original.revision===job.revision&&
+        original.expectedRevision===null&&original.before===null&&!original.undo&&!original.promotion&&
+        (!plan||plan.id===original.id),'SOURCE_CHANGED');
+      const pinned=settings.approved.some(p=>p.operationId===original.id&&p.revision===original.revision);
+      requireCheck(original.filingIntent==='auto'||(pinned&&!original.filingIntent),'MANUAL_REVIEW');
+      const principal={clientId:String(row.clientId),userId:String(row.userId)};
+      const guard=()=>requireCheck(!signal?.aborted&&this.active(principal),'POLICY_WAIT');
+      guard();
+      const note=parseNote(job.path,original.proposed,'');
+      const routes=settings.routes.filter(r=>r.scope===note.privacy?.scope&&r.sensitivity===note.privacy.sensitivity);
+      requireCheck(routes.length===1,'ROUTE_REQUIRED');
+      const route=routes[0];
+      const target=posix.dirname(route.hub)+'/'+posix.basename(note.path);
+      validatePath(target,true);
+      requireCheck(/^00 Inbox\/[^/%#|\[\]\r\n]+\.md$/.test(note.path)&&boundary(note,route.scope,route.sensitivity)
+        &&store.privateScopes.includes(route.scope)&&store.privateScopes.includes(route.hubScope),'POLICY_WAIT');
+      requireCheck(note.sources.length===original.sources.length&&original.sources.every((s,i)=>
+        s.uri===note.sources[i].uri&&s.title===note.sources[i].title&&s.observedAt===note.sources[i].observedAt),'SOURCE_CHECK_REQUIRED');
+      const checkHub=(notes:Note[])=>{
+        const hub=notes.find(n=>n.path===route.hub);
+        requireCheck(hub&&boundary(hub,route.hubScope,route.sensitivity)&&!store.work.active('note:'+route.hub),'HUB_REQUIRED');
+        requireCheck(hub.links.includes(target)||Buffer.byteLength(hub.markdown+connectionMarkdown(hub.path,target))<=131072,'HUB_TOO_LARGE');
+        return hub;
+      };
+      if(plan){
+        requireCheck(plan.target===target&&plan.hub===route.hub,'ROUTE_CHANGED');
+        const moveKey='move-'+(plan.moveNonce??plan.nonce);
+        let prior=this.receipt(moveKey);
+        if(prior?.status==='pending'){
+          checkHub(a.notes);
+          requireCheck(prior.engineSourceId===original.id&&prior.path===target&&prior.promotion?.sourceRevision===plan.stage,'CHECK_REQUIRED');
+          await store.asPrincipal(principal,()=>a.recover(prior!.id,guard));
+          a.notes=await a.refresh();
+          prior=this.receipt(moveKey);
+        }
+        if(prior?.status==='needs_attention'&&!a.notes.some(n=>n.path===target)&&
+          a.notes.some(n=>n.path===note.path&&n.revision===plan?.stage)){
+          plan.moveNonce=randomUUID();
+          store.db.prepare('UPDATE inbox_filing SET plan=? WHERE job=?').run(JSON.stringify(plan),job.id);
+        }
+        if(prior?.status==='applied'&&prior.path===target&&prior.revision===plan.stage)moved=prior;
+      }
+      return await store.asPrincipal(principal,async()=>{
+        if(!moved){
+          const current=a.notes.find(n=>n.path===note.path);
+          let staged=plan&&this.receipt('stage-'+plan.nonce);
+          if(staged?.status==='needs_attention'&&current?.revision===job.revision){
+            plan=undefined;staged=undefined;
+          }
+          const currentJob=store.work.active('note:'+note.path);
+          requireCheck(current&&currentJob?.kind==='inbox'&&currentJob.status==='open'&&currentJob.revision===current.revision&&
+            (current.revision===job.revision||(staged?.status==='applied'&&current.revision===plan?.stage)),'SOURCE_CHANGED');
+          checkHub(a.notes);
+          const compare=(s:string)=>s.normalize('NFKC').trim().toLowerCase();
+          requireCheck(!a.notes.some(n=>n.path!==note.path&&(compare(posix.basename(n.path))===compare(posix.basename(target))||
+            compare(n.title)===compare(note.title)||compare(n.body)===compare(note.body)||
+            n.sources.some(s=>note.sources.some(t=>s.uri===t.uri)))),'POSSIBLE_DUPLICATE');
+          requireCheck(!current.unresolved.length,'CHECK_LINKS');
+          if(!plan){
+            const markdown=prepared(current,a.notes,route.hub,day,pinned);
+            const destination=parseNote(target,markdown,'');
+            requireCheck(!promotionLinkChanges(a.notes,current,destination).length,'CHECK_LINKS');
+            plan={nonce:randomUUID(),id:original.id,job:job.id,hub:route.hub,day,stage:destination.revision,target};
+            store.db.prepare('INSERT OR REPLACE INTO inbox_filing VALUES(?,?,?)').run(job.id,day,JSON.stringify(plan));
+          }
+          const markdown=staged?.proposed??prepared(current,a.notes,route.hub,plan.day,pinned);
+          requireCheck(revision(markdown)===plan.stage&&
+            !promotionLinkChanges(a.notes,current,parseNote(target,markdown,'')).length,'CHECK_LINKS');
+          const sources=original.sources;
+          const stage=staged??await a.stage({path:job.path,expectedRevision:job.revision,
+            markdown,sources,idempotencyKey:'stage-'+plan.nonce},guard,original.id);
+          requireCheck(stage.status==='applied'&&stage.revision===plan.stage,'STAGE_PENDING');
+          guard();
+          const move=await a.move({sourcePath:job.path,path:target,markdown,sources,
+            expectedRevision:stage.revision,idempotencyKey:'move-'+(plan.moveNonce??plan.nonce)},guard,original.id);
+          requireCheck(move.status==='applied'&&move.revision===stage.revision,'MOVE_PENDING');
+          moved=move;
+        }
+        const notes=await a.refresh(),hub=checkHub(notes);
+        requireCheck(plan&&notes.some(n=>n.path===target&&n.revision===moved?.revision)&&
+          !notes.some(n=>n.path===job.path),'TARGET_CHANGED');
+        if(!hub.links.includes(target)){
+          const linked=await a.connect(hub,target,original.sources,'link-'+plan.nonce+'-'+randomUUID(),guard);
+          requireCheck(linked.status==='applied'&&(await a.refresh()).find(n=>n.path===hub.path)?.links.includes(target),'LINK_PENDING');
+        }
+        return finish({status:'filed',reason:'VERIFIED',path:target,operationId:moved.id,revision:moved.revision});
+      });
+    }catch(error){
+      const reason=error instanceof Hold?error.message:'CHECK_REQUIRED';
+      return finish(moved?{status:'link_pending',reason,path:moved.path,revision:moved.revision,operationId:moved.id}:{status:'held',reason});
+    }
+  }
+  async runDue(now:Date,signal?:AbortSignal){
+    const day=dayKey(now),{store}=this,summary={processed:0,filed:0,held:0,link_pending:0};
+    const done=()=>store.db.prepare("SELECT value FROM metadata WHERE key='inbox-day'").get()?.value===day;
+    if(done())return summary;
+    // Limit work and release the writer between items. Recovered plans take
+    // precedence within each day after unseen creates. Rotate older holds.
+    const rows=await store.exclusive(async()=>{
+      await store.index.refresh();
+      return store.db.prepare(`SELECT w.id,f.plan FROM work w LEFT JOIN inbox_filing f ON f.job=w.id
+        WHERE (w.status='open' AND json_extract(w.payload,'$.kind')='inbox' OR f.plan IS NOT NULL)
+        AND (f.day IS NULL OR f.day<>? OR f.plan IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM intake_origins i JOIN operations o ON o.id=i.id
+          WHERE i.path=json_extract(w.payload,'$.path') AND i.revision=json_extract(w.payload,'$.revision')
+          AND json_extract(o.payload,'$.engineSourceId') IS NOT NULL)
+        ORDER BY f.day,f.plan IS NULL,
+          COALESCE((SELECT CAST(a.key AS INTEGER) FROM json_each(?) a
+            WHERE json_extract(a.value,'$.revision')=json_extract(w.payload,'$.revision')),101),
+          w.created,w.rowid LIMIT 25`).all(day,JSON.stringify(this.settings.approved));
+    });
+    for(const row of rows){
+      if(signal?.aborted||done())return summary;
+      const job=store.work.get(String(row.id));
+      if(!job)continue;
+      const state=await store.fileOne(a=>this.process(a,job,day,row.plan?JSON.parse(String(row.plan)):undefined,signal));
+      summary.processed++;summary[state]++;
+    }
+    if(!signal?.aborted)store.db.prepare("INSERT OR REPLACE INTO metadata VALUES('inbox-day',?)").run(day);
+    return summary;
+  }
+}

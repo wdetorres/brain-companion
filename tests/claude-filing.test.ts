@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
+import {filingAuth} from '../server/claude-auth.ts';
 import {ClaudeFiling,type MessagesClient} from '../server/claude-filing.ts';
 import {buildPacket,type DisclosurePolicy,type Evidence} from '../server/filing-context.ts';
 import type {Contribution} from '../server/intake.ts';
@@ -240,4 +241,39 @@ test('explicit counterevidence blocks an apparently favorable write',async()=>{
   const {filing}=setup();
   const p=packet(context(),{...evidence,counterevidence:'The class was cancelled.'});
   assert.equal((await filing.recommend(p)).kind,'defer');
+});
+
+test('SDK sends structured Messages and settles the budget before reuse or another dispatch',async t=>{
+  const requests:Request[]=[];
+  t.mock.method(globalThis,'fetch',async (url:string,init:RequestInit)=>{
+    requests.push(new Request(url,init));
+    return Response.json({id:'msg_synthetic',type:'message',role:'assistant',stop_sequence:null,...reply()});
+  });
+  const auth=filingAuth({ANTHROPIC_API_KEY:'synthetic-key'});
+  assert.ok(auth.client);
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  // 10,600 microdollars funds one 10,560 reservation. After settlement,
+  // the remaining 10,425 cannot cover a second uncached request.
+  const filing=new ClaudeFiling(db,{...input,client:auth.client,monthlyUsd:0.0106});
+  const prepared=packet();
+  const expected={kind:'proposal',decision:{...decision,targetId:evidence.id,evidenceIds:['item-local',evidence.id]}};
+  assert.deepEqual(await filing.recommend(prepared),{...expected,cached:false});
+  assert.deepEqual(await filing.recommend(prepared),{...expected,cached:true});
+  assert.deepEqual(await filing.recommend(packet(context('other'))),{kind:'defer',reason:'MONTHLY_BUDGET'});
+  assert.equal(db.prepare('SELECT sum(cost_micros) AS cost FROM claude_usage').get()?.cost,175);
+  assert.equal(requests.length,1);
+  const [request]=requests;
+  assert.equal(request.url,'https://api.anthropic.com/v1/messages');
+  assert.equal(request.method,'POST');
+  assert.equal(request.redirect,'error');
+  const body=await request.json();
+  assert.equal(body.model,input.model);
+  assert.equal(body.max_tokens,512);
+  assert.equal(body.service_tier,'standard_only');
+  assert.equal(body.output_config.format.type,'json_schema');
+  assert.equal(body.output_config.format.schema.additionalProperties,false);
+  assert.deepEqual(body.output_config.format.schema.required,Object.keys(decision));
+  assert.equal('tools' in body,false);
+  assert.doesNotMatch(JSON.stringify(body),/synthetic-key|-local|urn:|private-ref|career/);
 });

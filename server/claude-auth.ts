@@ -35,7 +35,7 @@ export function filingAuth(env:NodeJS.ProcessEnv){
 
 // Exercise the same SDK instance as filing, without a prompt or generation.
 // Never return SDK errors, response bodies, headers, identity values or paths.
-export async function probeOidc(client:Anthropic,model:string,signal:AbortSignal){
+export async function probeFilingModel(client:Anthropic,model:string,signal:AbortSignal){
   try{
     const info=await client.models.retrieve(model,{},{
       signal:AbortSignal.any([signal,AbortSignal.timeout(exchangeTimeout)]),timeout:exchangeTimeout

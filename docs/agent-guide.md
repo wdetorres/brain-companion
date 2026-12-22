@@ -49,15 +49,58 @@ Read-only retrieval and health checks never claim/finish work or persist connect
 
 ## Inbox-first servers
 
-Check `brain_status.writeMode`. With `inbox-first`, stage eligible final Markdown under `00 Inbox/` using `remember`; do not write permanent notes directly. Jev advice via `assess_memory` is optional in this mode and must not delay staging. The Inbox folder itself queues the note, so no staging-only frontmatter is required. Supply verified sources in both calls.
-
-The designated legacy filer with access to the evidence can inspect the Inbox item, then call `promote` with its exact Markdown and current source revision. To update an existing permanent note, read it first, stage the merged Markdown, and provide that destination's `expectedDestinationRevision` in the promotion; leave the field absent to create a new note. If the staged text needs changing, update the Inbox note before promoting. No separate claim is needed in inbox-first mode; revision checks and a journaled write prevent duplicate or stale filing. An applied promotion clears the staged note. Protected paths and source authorization still apply. A privacy refusal is not an item to retry with a different label.
+With `brain_status.writeMode` set to `inbox-first`, use `remember` under `00 Inbox/`. Verify the source, permission to retain its summary and potential duplicates. Keep truthful labels and confidence. Exclude credentials, identifying data, raw transcripts and client materials. Jev advice is optional for eligible portable submissions unless the assigned workflow requires it.
 
 If `brain_status.allowPrivateSynthesis` is enabled, check `privateScopes` before submitting approved, sourced private summaries with `contains_client_data: false` and normal, private, high or internal sensitivity. Skip Jev. Storage does not authorize external evaluation. On RETENTION_DENIED keep the original pending at its source. Do not relabel or report it as queued.
 
 If `brain_status.allowPrivatePersonalStorage` is true, the server also accepts notes explicitly labeled `scope: personal`, `sensitivity: high`, `portability: private`, and `contains_client_data: false` via Inbox-first storage. Skip `assess_memory` and omit assessment fields for these notes; do not put their contents in Jev queries or excerpts. Use a new operation key for a new submission after a known retained refusal, not for an uncertain save. The policy does not authorize changing an existing note’s private personal classification or filing work or client material under it.
 
-The conventional direct-write workflow below applies only in `direct` mode. For inbox-first parent or link-text edits, stage their final Markdown as independent changes.
+### Daily filing for new captures
+
+Check `brain_status.filing.legacyInbox`. Only when it is `true` and the live schema supports it, supply the optional top-level `filingIntent` on `remember`. If the flag is absent or false, omit the field and follow existing client-owned filing. If discovery conflicts with the flag, keep the action pending.
+
+Use `filingIntent: "auto"` for a new, standalone, source-verified private summary. Use a fresh path with `expectedRevision: null`. Keep the actual type, privacy, `confidence: verified`, `status: inbox` and source pointers in the note. Omit `review_reason`. Leave the parent, permanent destination and links to the daily service, which may file the note or hold it for review. Never claim, edit or `promote` an automatic stage, even if the worker pauses.
+
+This synthetic request assumes private storage permission and uses YAML to show the Markdown body.
+
+```yaml
+path: 00 Inbox/Offline test result.md
+expectedRevision: null
+idempotencyKey: sample-offline-run-42
+filingIntent: auto
+sources:
+  - title: Synthetic test report
+    uri: urn:fixture:42
+    observedAt: "2026-01-01T12:00:00Z"
+markdown: |
+  ---
+  type: project_fact
+  status: inbox
+  confidence: verified
+  scope: personal
+  sensitivity: normal
+  portability: private
+  contains_client_data: false
+  sources:
+    - title: Synthetic test report
+      uri: urn:fixture:42
+      observedAt: "2026-01-01T12:00:00Z"
+  ---
+  # Offline test result
+  Fixture 42 passed the offline readback test.
+```
+
+Verify `applied` via `inspect(operationId)`, then compare `inspect(path)` and a bounded local `search` hit to that receipt. Match operation ID, automatic intent, Inbox path, revision, source URI and observation date. Check the claim, confidence and privacy. Report the verified Inbox receipt with ID, path and revision. A later `filingResult` can be `filed`, `held` or `link_pending`. Check any reported destination separately. Do not infer device sync or acknowledge relocated or unverifiable bytes. Inspect and reuse an identical request and key after uncertain delivery.
+
+Only a collector explicitly switched to service filing can checkpoint this verified Inbox receipt without parent navigation. Verify any required assessment linkage. Save the external checkpoint before acknowledging the exact source token. At each step verify client, policy revision, token and source revision. Preserve gaps, source ownership, batch limits and schedules. Keep refused, missing or uncertain evidence pending.
+
+### Manual stages and earlier servers
+
+When the flag is true, use `filingIntent: "manual"` for authorized staged updates, portable contributions, owner-directed filing, deliberate parent or link changes and permitted unresolved captures. Include `review_reason` only for an actual hold. Keep genuine uncertainty pending and preserve actual confidence. A manual stage grants no new authority.
+
+The designated legacy filer with access to the evidence can inspect the Inbox item, then call `promote` with its exact Markdown and current source revision. To update an existing permanent note, read it first, stage the merged Markdown, and provide that destination's `expectedDestinationRevision` in the promotion; leave the field absent to create a new note. If the staged text needs changing, update the Inbox note before promoting. No separate claim is needed in inbox-first mode; revision checks and a journaled write prevent duplicate or stale filing. An applied promotion clears the staged note. Protected paths and source authorization still apply. A privacy refusal is not an item to retry with a different label.
+
+The following capture and update procedure is only for `direct` mode.
 
 ## Capture or update
 
@@ -70,7 +113,7 @@ The conventional direct-write workflow below applies only in `direct` mode. For 
 
 ## Pick up shared work
 
-Use `list_work(limit: 5)` rather than scanning the whole Brain. It lists interrupted assessments, Inbox filing, changed-note review and legacy held proposals. Initial indexing nominates Inbox notes, not every historical durable note. Ready work is listed first; other statuses remain inspectable. Use the returned `nextOffset` to page if necessary.
+Check ownership before claiming work. Skip automatic stages even when listed or held. Use `list_work(limit: 5)` for a bounded batch. It lists interrupted assessments, Inbox filing, changed-note review and legacy held proposals. Initial indexing nominates Inbox notes, not every historical durable note. Ready work is listed first; other statuses remain inspectable. Use the returned `nextOffset` to page if necessary.
 
 1. Use the existing batch limit (at most five ready items when none is set). Skip live leases and future deferrals. Prioritize interrupted assessment/commit work and unresolved Inbox, then the run’s already-authorized broader link/duplicate/changed-note checks. Completed direct captures need no second promotion pass. Choose only work within your source access and current task authority. `claim_work(id)` grants a five-minute claim and returns a private `claimToken`. Another client cannot claim it until expiry. Retrying a live claim with the same client recovers its token without extending the expiry.
 2. Inspect the referenced `assessmentId`, its progress/operation when present, note or `operationId`, its sources and a small set of relevant neighbors. Do not copy a whole transcript or vault into your context. Recheck your claim/revision before committing. If it expired, reclaim and inspect again; a different token fences the previous worker out.

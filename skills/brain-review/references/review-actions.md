@@ -4,6 +4,8 @@ V2 uses read-only `search` and `inspect` for review. Leave `recorded` deliveries
 
 ## Legacy Inbox-first stages
 
+Check `brain_status.filing.legacyInbox` and inspect the original operation. An automatic `filingIntent` belongs to the service, even during a pause or after a change in flags. Never claim, finish, promote, edit or retry it. A `filingResult` of `held` or `link_pending` needs reporting only. A missing result does not transfer authority. Use the procedure below only for authorized manual or earlier client-owned stages. If the flag is absent or false, omit `filingIntent` on new requests.
+
 Check `brain_status.writeMode`, ownership, source access, duplicates, current stage and destination revisions and the existing parent. Keep approved private synthesis out of Jev. No separate Inbox claim is required for Inbox-first promotion. Honor existing leases. If authorized, `promote` the exact inspected stage with verified sources and `expectedRevision`, adding `expectedDestinationRevision` only for an existing target. Change staged text first if necessary. Verify applied operations, destination, links and required parent work. For assessed writes compare the operation's `assessment.id` with the assessment and its `progress.resolution.operationId` with the operation ID. Report both IDs without claim tokens. Leave failed checks pending.
 
 The Inbox filing procedure below is for legacy direct mode only.

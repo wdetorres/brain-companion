@@ -14,12 +14,12 @@ import { NoteIndex } from './note-index.ts';
 import { WorkQueue } from './work.ts';
 import { createNoteFile, promotionLinkChanges, undoLinkChanges, readOptional, syncDirectory } from './promotion.ts';
 import { categories } from '../src/shared.ts';
-import type { Source, WorkItem, BrainSnapshot, Judge, Note, Operation, RememberInput, RecallJudge, ConnectionJudge, Connection, MemoryCategory, RecallResult, RecallHit, AssessMemoryInput, Assessment, AssessmentNote, WriteAssessor } from '../src/shared.ts';
+import type { FilingResult, Source, WorkItem, BrainSnapshot, Judge, Note, Operation, RememberInput, RecallJudge, ConnectionJudge, Connection, MemoryCategory, RecallResult, RecallHit, AssessMemoryInput, Assessment, AssessmentNote, WriteAssessor } from '../src/shared.ts';
 
 type Origin = Principal & { governed:number };
 const safeRevision=z.string().max(100).refine(s=>!hasProhibitedMaterial(s),'Invalid revision');
 const candidateSchema=z.object({path:z.string().max(512),markdown:z.string().min(1).refine(v=>Buffer.byteLength(v)<=131072,'Note exceeds 128 KiB'),sources:z.array(z.object({title:z.string().min(1).max(300),uri:z.string().min(1).max(2000).refine(v=>/^(https?:|obsidian:|urn:)/.test(v),'Source must be a URL or URN'),observedAt:z.iso.datetime({offset:true}),excerpt:z.string().min(1).max(6000).optional()}).strict()).min(1).max(20),expectedRevision:safeRevision.nullable(),idempotencyKey:z.string().min(8).max(128)}).strict();
-export const rememberSchema=candidateSchema.extend({assessment:z.object({id:z.string().min(1).max(128),claimToken:z.string().min(1).max(128),reason:z.string().trim().min(1).max(1000)}).strict().optional(),relatedAssessmentId:z.string().min(1).max(128).optional()}).refine(v=>!(v.assessment&&v.relatedAssessmentId),'Supply a primary assessment or a related assessment, not both');
+export const rememberSchema=candidateSchema.extend({filingIntent:z.enum(['auto','manual']).optional(),assessment:z.object({id:z.string().min(1).max(128),claimToken:z.string().min(1).max(128),reason:z.string().trim().min(1).max(1000)}).strict().optional(),relatedAssessmentId:z.string().min(1).max(128).optional()}).refine(v=>!(v.assessment&&v.relatedAssessmentId),'Supply a primary assessment or a related assessment, not both');
 const isCaptureInbox=(path:string)=>path.startsWith('00 Inbox/');
 export const promoteSchema=rememberSchema.safeExtend({expectedDestinationRevision:safeRevision.min(1).optional(),sourcePath:z.string().min(1).max(512),expectedRevision:safeRevision.min(1),claimToken:z.string().min(1).max(128).optional()});
 export const assessMemorySchema=candidateSchema.extend({intent:z.enum(['capture','consolidate','promote']),sourcePath:z.string().min(1).max(512).optional(),contextPaths:z.array(z.string().min(1).max(512)).max(5).refine(v=>new Set(v).size===v.length,'Context paths must be distinct').optional()})
@@ -30,6 +30,23 @@ export class BrainStore {
   readonly db:DatabaseSync; readonly vault:string; readonly judge:Judge; readonly accept:Set<string>;
   readonly index:NoteIndex;
   readonly work:WorkQueue;
+  filing?:{legacyInbox:boolean;mode:string;schedule:string;providerConfigured:boolean};
+  pinnedInbox?:(op:Operation)=>boolean;
+  private inboxOwner(path:string,rev:string){
+    if(this.intakePolicy||!isCaptureInbox(path))return;
+    const row=this.db.prepare(`SELECT o.payload FROM intake_origins i JOIN operations o ON i.id=o.id
+      WHERE i.path=? AND i.revision=? AND i.governed=0 ORDER BY o.rowid DESC LIMIT 1`).get(path,rev);
+    if(!row)return;
+    const op:Operation=JSON.parse(String(row.payload));
+    if(op.status!=='applied'||op.undo||op.promotion||!this.readableOperation(op))return;
+    const automatic=!!op.engineSourceId||op.filingIntent==='auto'||!!this.pinnedInbox?.(op);
+    return {operationId:op.engineSourceId??op.id,filingIntent:automatic?'auto':'manual'};
+  }
+  private filingResult(key:string):FilingResult|undefined{
+    if(this.intakePolicy)return;
+    const row=this.db.prepare('SELECT value FROM metadata WHERE key=?').get('filing:'+key);
+    return row?JSON.parse(String(row.value)):undefined;
+  }
   readonly writeMode:'direct'|'inbox-first';
   readonly allowPrivatePersonalStorage:boolean;
   readonly allowPrivateSynthesis:boolean;
@@ -122,7 +139,7 @@ export class BrainStore {
     catch(error){if(error instanceof RetentionDenied)return false;throw error;}
   }
   private reviewable(op:Operation){
-    return op.status==='needs_attention' && !op.resolution && !op.promotion && !op.undo && op.assessment?.role!=='primary'
+    return op.status==='needs_attention' && !op.engineSourceId && !op.resolution && !op.promotion && !op.undo && op.assessment?.role!=='primary'
       && (this.writeMode==='direct'||isCaptureInbox(op.path)) && this.retainable(op);
   }
   private operationView(op:Operation){
@@ -260,7 +277,7 @@ export class BrainStore {
   }
   private observe(notes:Note[]){
     const pending=this.db.prepare("SELECT payload FROM operations WHERE json_extract(payload,'$.status')='pending'").all() as {payload:string}[];
-    for(const row of pending){const op:Operation=JSON.parse(row.payload);if(op.promotion||op.undo||!this.retainable(op))continue;const current=notes.find(n=>n.path===op.path);op.status=current?.revision===revision(op.proposed)?'applied':'needs_attention';op.reason=op.status==='applied'?'Recovered committed write after restart':'Interrupted write retained for inspection';if(op.status==='applied')op.revision=current!.revision;this.save(op);if(op.status==='applied'){this.markObserved(current!);this.recordCategory(op);this.completeNoteWork(op);}else if(!op.resolution&&op.assessment?.role!=='primary'&&op.decision?.outcome!=='not_worth_remembering')this.work.enqueue('operation:'+op.id,revision(op.proposed),op.path,'proposal',op.reason,op.id);}
+    for(const row of pending){const op:Operation=JSON.parse(row.payload);if(op.promotion||op.undo||!this.retainable(op))continue;const current=notes.find(n=>n.path===op.path);op.status=current?.revision===revision(op.proposed)?'applied':'needs_attention';op.reason=op.status==='applied'?'Recovered committed write after restart':'Interrupted write retained for inspection';if(op.status==='applied')op.revision=current!.revision;this.save(op);if(op.status==='applied'){this.markObserved(current!);this.recordCategory(op);this.completeNoteWork(op);}else if(!op.engineSourceId&&!op.resolution&&op.assessment?.role!=='primary'&&op.decision?.outcome!=='not_worth_remembering')this.work.enqueue('operation:'+op.id,revision(op.proposed),op.path,'proposal',op.reason,op.id);}
     for(const n of notes){if(managedNote(n))continue;const prev=this.db.prepare('SELECT revision,markdown FROM observed WHERE path=?').get(n.path) as {revision:string;markdown:string}|undefined;
       if(prev&&prev.revision!==n.revision){this.work.stale('note:'+n.path);this.save({id:randomUUID(),path:n.path,actor:'Obsidian / external',at:new Date().toISOString(),status:'external',reason:'Observed a change outside the memory API',before:prev.markdown,proposed:n.markdown,sources:n.sources,revision:n.revision});if(n.assessmentAllowed!==false&&n.folder!=='inbox')this.work.enqueue('note:'+n.path,n.revision,n.path,'review','Review changed context and links');}
       if(n.folder==='inbox')this.work.enqueue('note:'+n.path,n.revision,n.path,'inbox',n.reviewReason||'Verify sources and filing destination');
@@ -282,17 +299,24 @@ export class BrainStore {
   }
   private connections():Connection[]{return this.db.prepare('SELECT payload FROM connections').all().map(row=>JSON.parse(row.payload as string));}
   private saveConnection(c:Connection){this.db.prepare('INSERT OR REPLACE INTO connections VALUES(?,?)').run(c.id,JSON.stringify(c));}
-  private async recoverPromotions(notes:Note[]){
+  private async recoverPromotions(notes:Note[],worker?:{id:string;guard:()=>void}){
     let changed=false;
     for(const row of this.db.prepare("SELECT payload FROM operations WHERE json_extract(payload,'$.status')='pending' AND json_extract(payload,'$.promotion') IS NOT NULL").all()){
-      const op:Operation=JSON.parse(row.payload as string),p=op.promotion!;if(!this.retainable(op))continue;
+      const op:Operation=JSON.parse(row.payload as string),p=op.promotion!;
+      if((worker?op.id!==worker.id||!op.engineSourceId:!!op.engineSourceId)||!this.retainable(op))continue;
       const sourcePath=await safePath(this.vault,p.sourcePath,true),target=await safePath(this.vault,op.path,true);
       const source=await readOptional(sourcePath),destination=await readOptional(target);
       if(destination===op.proposed&&(source===null||revision(source)===p.sourceRevision)){
         const note=source===null?undefined:parseNote(p.sourcePath,source,op.at);
         const beforeMove=[...notes.filter(n=>n.path!==op.path),...(p.destinationBefore===undefined?[]:[parseNote(op.path,p.destinationBefore,op.at)])];
         if(note&&promotionLinkChanges(beforeMove,note,parseNote(op.path,op.proposed,op.at)).length){op.status='needs_attention';op.reason='Promotion recovery requires link review';this.save(op);continue;}
-        if(source!==null){await unlink(sourcePath);await syncDirectory(dirname(sourcePath));changed=true;}
+        if(source!==null){
+          if(worker){
+            const current=this.work.active('note:'+p.sourcePath);
+            if(current?.status!=='open'||current.revision!==p.sourceRevision)continue;
+            worker.guard();
+          }
+          await unlink(sourcePath);await syncDirectory(dirname(sourcePath));changed=true;}
         op.status='applied';op.revision=revision(op.proposed);op.reason='Recovered journaled promotion';this.save(op);this.recordCategory(op);
         this.db.prepare('DELETE FROM observed WHERE path=?').run(p.sourcePath);this.markObserved(parseNote(op.path,op.proposed,op.at));
         const job=this.work.active('note:'+p.sourcePath);if(job)this.work.resolve(job,'done','Promotion recovered');
@@ -363,7 +387,9 @@ export class BrainStore {
   operation(id:string):Promise<Operation|undefined>{return this.exclusive(async()=>{
     const op=this.operationRecord(id);if(!op||!this.readableOperation(op))return;
     if(op.status==='pending'&&!this.principal)await this.scan();
-    return this.operationView(this.operationRecord(id)!);
+    const view=this.operationView(this.operationRecord(id)!);
+    const filingResult=this.filingResult(id);
+    return filingResult?{...view,filingResult}:view;
   });}
   private statusFrom(notes:Note[]){return {version:2,writeMode:this.writeMode,allowPrivateSynthesis:this.allowPrivateSynthesis,privateScopes:this.allowPrivateSynthesis&&!this.intakePolicy?this.privateScopes:[],allowPrivatePersonalStorage:this.allowPrivatePersonalStorage,notes:notes.length,autoAccept:[...this.accept],folders:[...new Set(notes.map(n=>dirname(n.path)).filter(p=>p!=='.'))].sort().slice(0,200),work:this.db.prepare('SELECT status,COUNT(*) AS count FROM work GROUP BY status').all(),sync:this.syncStatus,lastSync:this.lastSync,search:'SQLite FTS5 + Jev evidence review',index:{parsedThisRefresh:this.index.lastReadCount},claimSeconds:300,guide:'brain://guide',policy:'brain://policy'};}
   async status(){
@@ -439,6 +465,7 @@ export class BrainStore {
     c.reviewedBy=actor;c.reviewedAt=new Date().toISOString();
     if(action==='dismiss'){c.status='dismissed';this.saveConnection(c);return c;}
     const source=notes.find(n=>n.path===c.source)!,target=notes.find(n=>n.path===c.target)!;
+    if(this.inboxOwner(source.path,source.revision)?.filingIntent==='auto')throw Error('Service owns automatic filing');
     const path=await safePath(this.vault,source.path,true);await safePath(this.vault,target.path,true);
     // Recheck both files after review; a suggestion never authorizes overwriting a later edit.
     if(revision(await readFile(path,'utf8'))!==c.sourceRevision||revision(await readFile(await safePath(this.vault,target.path),'utf8'))!==c.targetRevision){c.status='stale';this.saveConnection(c);return c;}
@@ -477,12 +504,19 @@ export class BrainStore {
       items.push(...page.filter(job=>this.canAccessWork(job,notes)));
       if(page.length<20)break;
     }
-    return items.slice(offset,offset+limit);
+    return items.slice(offset,offset+limit).map(job=>{
+      if(job.kind!=='inbox')return job;
+      const owner=this.inboxOwner(job.path,job.revision);
+      const filingResult=this.filingResult(owner?.operationId??job.id)??this.filingResult(job.id);
+      return {...job,...owner,...(filingResult?{filingResult}:{})};
+    });
   });}
   claimWork(id:string,actor:string){return this.exclusive(async()=>{
     const job=this.work.get(id);
     if(!job||!this.canAccessWork(job,await this.index.refresh(),true))throw Error('Work is no longer available');
-    await this.scan();return this.work.claim(id,actor);
+    await this.scan();
+    if(job.kind==='inbox'&&this.inboxOwner(job.path,job.revision)?.filingIntent==='auto')throw Error('Service owns automatic filing');
+    return this.work.claim(id,actor);
   });}
   finishWork(input:{id:string;claimToken:string;outcome:'done'|'deferred';reason:string;operationId?:string;retryAt?:number},actor:string){return this.exclusive(async()=>{
     if(hasProhibitedMaterial(input.reason))throw new RetentionDenied();
@@ -580,7 +614,34 @@ export class BrainStore {
       op.status='applied';op.reason='Undo applied to server vault; device sync is separate';const target=undo.files.find(f=>f.path===op.path);op.revision=target?.after===null?undefined:revision(target!.after!);return finish();
     }catch{op.reason='Undo interrupted; inspect this operation to recover its journal';return finish();}
   }
-  promote(raw:z.infer<typeof promoteSchema>,actor:string):Promise<Operation>{return this.exclusive(async()=>{
+  // The worker uses the same revision, policy, exact-stage and journal checks
+  // as MCP. Keep a single serialized writer across the three short local steps.
+  async fileOne<T>(fn:(actions:{
+    notes:Note[];
+    refresh:()=>Promise<Note[]>;
+    recover:(id:string,guard:()=>void)=>Promise<void>;
+    stage:(input:RememberInput,guard:()=>void,id:string)=>Promise<Operation>;
+    move:(input:z.infer<typeof promoteSchema>,guard:()=>void,id:string)=>Promise<Operation>;
+    connect:(hub:Note,target:string,sources:Source[],key:string,guard:()=>void)=>Promise<Operation>;
+  })=>Promise<T>):Promise<T>{
+    return this.exclusive(async()=>{
+      if(this.intakePolicy||this.writeMode!=='inbox-first'||!this.allowPrivateSynthesis)throw new RetentionDenied();
+      return fn({
+        notes:await this.scan(),refresh:()=>this.scan(),
+        recover:async(id,guard)=>{guard();await this.recoverPromotions(await this.index.refresh(),{id,guard});},
+        stage:(input,guard,id)=>this.rememberUnlocked(input,'Brain filing',guard,undefined,id),
+        move:(input,guard,id)=>this.promoteUnlocked(input,'Brain filing',guard,id),
+        connect:(hub,target,sources,idempotencyKey,guard)=>this.rememberUnlocked({
+          path:hub.path,markdown:hub.markdown+connectionMarkdown(hub.path,target),
+          expectedRevision:hub.revision,sources,idempotencyKey
+        },'Brain filing',guard,target)
+      });
+    });
+  }
+  promote(raw:z.infer<typeof promoteSchema>,actor:string):Promise<Operation>{
+    return this.exclusive(()=>this.promoteUnlocked(raw,actor));
+  }
+  private async promoteUnlocked(raw:z.infer<typeof promoteSchema>,actor:string,check?:()=>void,engineSourceId?:string):Promise<Operation>{
     const input=promoteSchema.parse(raw),destination=this.assertCandidate(input,true);
     if(isManagedMemory(input.sourcePath))throw new RetentionDenied();
     if(this.writeMode==='direct'&&input.sources.some(s=>!s.excerpt?.trim()))throw Error('Promotion requires verified source excerpts');
@@ -591,6 +652,7 @@ export class BrainStore {
     const sourcePath=await safePath(this.vault,input.sourcePath,true),target=await safePath(this.vault,input.path,true);
     if(!(await stat(dirname(target))).isDirectory())throw Error('Destination folder must already exist');
     const notes=await this.scan(),source=notes.find(n=>n.path===input.sourcePath);if(!source)throw Error('Inbox source not found');
+    if(!engineSourceId&&this.inboxOwner(source.path,source.revision)?.filingIntent==='auto')throw Error('Service owns automatic filing');
     const previousText=await readOptional(target);
     const previous=previousText===null?undefined:parseNote(input.path,previousText,'');
     this.assertTransition(source,destination,input.sources,true);
@@ -600,8 +662,8 @@ export class BrainStore {
     const job=this.work.active('note:'+source.path);
     if((this.writeMode==='direct'||input.claimToken)&&(!job||!input.claimToken))throw Error('Claim the Inbox work item first');
     const assessed=this.useAssessment(input,actor,notes);
-    const guard=()=>{if(job&&input.claimToken)this.work.require(job.id,actor,input.claimToken);assessed.guard();};guard();
-    const op:Operation={id:randomUUID(),path:input.path,actor,at:new Date().toISOString(),status:'needs_attention',reason:'Promotion retained',before:source.markdown,proposed:input.markdown,sources:input.sources,expectedRevision:input.expectedDestinationRevision??null,promotion:{sourcePath:source.path,sourceRevision:input.expectedRevision,destinationBefore:previous?.markdown},assessment:assessed.association};
+    const guard=()=>{check?.();if(job&&input.claimToken)this.work.require(job.id,actor,input.claimToken);assessed.guard();};guard();
+    const op:Operation={id:randomUUID(),path:input.path,actor,at:new Date().toISOString(),status:'needs_attention',reason:'Promotion retained',engineSourceId,before:source.markdown,proposed:input.markdown,sources:input.sources,expectedRevision:input.expectedDestinationRevision??null,promotion:{sourcePath:source.path,sourceRevision:input.expectedRevision,destinationBefore:previous?.markdown},assessment:assessed.association};
     const finish=()=>{this.save(op,input.idempotencyKey,fingerprint);return op;};
     if(source.revision!==input.expectedRevision){op.reason='Source revision changed; inspect and claim current work';return finish();}
     if((previous?.revision??null)!==(input.expectedDestinationRevision??null)){op.reason='Destination revision changed; inspect before promoting';return finish();}
@@ -621,22 +683,28 @@ export class BrainStore {
         }finally{await unlink(temp).catch(()=>{});}
       }else await createNoteFile(target,input.markdown);
       if(revision(await readFile(sourcePath,'utf8'))!==input.expectedRevision)throw Error('Source changed');
-      await unlink(sourcePath);await syncDirectory(dirname(sourcePath));
+      check?.();await unlink(sourcePath);await syncDirectory(dirname(sourcePath));
     }catch{op.reason='Promotion interrupted; inspect both paths to reconcile the journal';return finish();}
     // Completion failures leave the durable pending journal for the next inspection.
     op.status='applied';op.reason='Promoted in server vault; device sync is separate';op.revision=revision(input.markdown);finish();this.recordCategory(op);
     this.db.prepare('DELETE FROM observed WHERE path=?').run(input.sourcePath);this.markObserved(destination);if(previous)this.completeNoteWork(op);if(job)this.work.resolve(job,'done','Promoted to '+input.path);return op;
-  });}
-  private async rememberUnlocked(raw:RememberInput,actor:string,beforeWrite?:()=>void):Promise<Operation>{
+  }
+  private async rememberUnlocked(raw:RememberInput,actor:string,beforeWrite?:()=>void,linkTarget?:string,engineSourceId?:string):Promise<Operation>{
     const input=rememberSchema.parse(raw), proposed=this.assertCandidate(input,!isCaptureInbox(input.path));
-    if(this.writeMode==='inbox-first'&&!isCaptureInbox(input.path))throw Error('Stage permanent changes in 00 Inbox/ before promoting');const target=await safePath(this.vault,input.path,true);const fingerprint=revision(JSON.stringify({...input,assessment:input.assessment?{...input.assessment,claimToken:undefined}:undefined}));
+    if(this.writeMode==='inbox-first'&&!isCaptureInbox(input.path)&&!linkTarget)throw Error('Stage permanent changes in 00 Inbox/ before promoting');const target=await safePath(this.vault,input.path,true);const fingerprint=revision(JSON.stringify({...input,assessment:input.assessment?{...input.assessment,claimToken:undefined}:undefined}));
     const existing=this.db.prepare('SELECT payload,fingerprint FROM operations WHERE idem=?').get(input.idempotencyKey);
     if(existing){if(existing.fingerprint!==fingerprint)throw Error('Idempotency key reused with different content');const op:Operation=JSON.parse(existing.payload as string);this.assertRetry(op);if(op.status==='pending'){await this.scan();return this.operationRecord(op.id)!;}return op;}
     const notes=await this.scan();const current=notes.find(n=>n.path===input.path);
+    if(!engineSourceId&&current&&this.inboxOwner(current.path,current.revision)?.filingIntent==='auto')throw Error('Service owns automatic filing');
+    if(linkTarget){
+      const destination=notes.find(n=>n.path===linkTarget);
+      if(!current||!destination||!this.readable(destination)||dirname(linkTarget)!==dirname(input.path)||
+        input.markdown!==current.markdown+connectionMarkdown(input.path,linkTarget))throw new RetentionDenied();
+    }
     this.assertTransition(current,proposed,input.sources,!isCaptureInbox(input.path));
     const assessed=this.useAssessment(input,actor,notes);
-    const op:Operation={id:randomUUID(),path:input.path,actor,at:new Date().toISOString(),status:'needs_attention',reason:'Proposal retained',before:current?.markdown??null,proposed:input.markdown,sources:input.sources,expectedRevision:input.expectedRevision,assessment:assessed.association};
-    const finish=()=>{this.save(op,input.idempotencyKey,fingerprint);if(op.status==='needs_attention'&&op.assessment?.role!=='primary'&&op.decision?.outcome!=='not_worth_remembering')this.work.enqueue('operation:'+op.id,fingerprint,op.path,'proposal',op.reason,op.id);return op;};
+    const op:Operation={id:randomUUID(),path:input.path,actor,at:new Date().toISOString(),status:'needs_attention',reason:'Proposal retained',engineSourceId,filingIntent:input.filingIntent,before:current?.markdown??null,proposed:input.markdown,sources:input.sources,expectedRevision:input.expectedRevision,assessment:assessed.association};
+    const finish=()=>{this.save(op,input.idempotencyKey,fingerprint);if(op.status==='needs_attention'&&!op.engineSourceId&&op.assessment?.role!=='primary'&&op.decision?.outcome!=='not_worth_remembering')this.work.enqueue('operation:'+op.id,fingerprint,op.path,'proposal',op.reason,op.id);return op;};
     if((current?.revision??null)!==input.expectedRevision){op.reason='Revision conflict: inspect the current page and resubmit';return finish();}
     if(current?.markdown===input.markdown){op.status='duplicate';op.revision=current.revision;op.reason='Exact content already present';return finish();}
     const expected=current?'update':'new';if(!this.accept.has(expected)){op.reason='Automatic '+expected+' writes are not enabled';return finish();}

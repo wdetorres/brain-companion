@@ -19,9 +19,18 @@ Read [write outcomes](references/write-outcomes.md) before checkpointing. Verify
 
 Read `brain_status.writeMode` and the owner capture contract. When needed, inspect `BRAIN.md`, `AGENTS.md`, `CONTEXT.md` and `PARA.md`. A retained local procedure requires explicit advance authorization. Never change transport after a refusal, hold, conflict or uncertain result.
 
-For `inbox-first`, verify sources, duplicates, destination and existing parent under the legacy policy. Stage final Markdown with `remember` in `00 Inbox/`. Advice is optional unless the lane requires it. For approved private synthesis, skip Jev and omit assessment fields. Check `allowPrivateSynthesis` and `privateScopes` for normal, private, high or internal sensitivity, or the narrower `allowPrivatePersonalStorage` for personal high sensitivity. Require private portability and explicit `contains_client_data: false`. Keep excluded content out of external queries and excerpts.
+For `inbox-first`, check storage permission before staging. For approved private synthesis, skip Jev and omit assessment fields. Check `allowPrivateSynthesis` and `privateScopes` for normal, private, high or internal sensitivity, or the narrower `allowPrivatePersonalStorage` for personal high sensitivity. Preserve `portability: private` and explicit `contains_client_data: false`. Keep excluded content out of external queries and excerpts. For eligible portable work, honor any existing assessment requirement.
 
-Check for an applied operation and read back the saved stage, its source and revision before reporting success. Only the designated legacy filer may `promote` a legacy stage. Inspect the stage first. Use its exact Markdown, verified sources and current revision. For an update stage the merged text and pass the inspected `expectedDestinationRevision`. Check [write outcomes](references/write-outcomes.md) and required navigation for each operation. Stop here for Inbox-first.
+### Inbox-first capture
+
+Check the live `brain_status.filing.legacyInbox` flag. Use the optional top-level `filingIntent` argument to `remember` only when this flag is `true` and the schema supports it. If the flag is false or absent, omit the field and follow the existing assigned filing procedure below. If discovery conflicts with the flag, keep the action pending.
+
+- **New, standalone private synthesis** with the flag enabled. Verify the original claim, date, ownership and duplicates. Set `filingIntent: "auto"`, a new path under `00 Inbox/`, `expectedRevision: null` and a stable `idempotencyKey`. Supply concise Markdown with truthful frontmatter `type`, `confidence: verified`, `status: inbox` and actual privacy labels. Include matching source pointers (`title`, `uri`, `observedAt`) in frontmatter and the request's `sources`. Omit `review_reason`. No parent or permanent destination is required. The daily service chooses where to file or holds the note. Never `promote` or repair links on an automatic stage.
+- **Other authorized stages** with the flag enabled. Use `filingIntent: "manual"` for authorized staged updates, portable contributions, owner-directed filing or permitted unresolved evidence. Keep actual confidence. Only include `review_reason` for an actual hold. Never upgrade a reported claim to make it eligible. A manual stage grants no permission to file it.
+
+Check [write outcomes](references/write-outcomes.md). Inspect the applied operation and saved note and confirm search visibility. Report the verified Inbox receipt with operation ID, path and revision. Keep filing, device sync and any source checkpoint separate. Stop here for automatic or unresolved stages.
+
+For manual stages and servers without automatic filing, follow the assigned legacy procedure. Verify the destination and existing parent. Only the authorized filer may `promote` the exact inspected Markdown with current stage revision and verified sources. For updates stage the merged text and pass the inspected `expectedDestinationRevision`. Check required navigation and readback for each operation. Stop here for Inbox-first.
 
 The remaining steps cover legacy direct writes.
 

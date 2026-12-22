@@ -15,6 +15,8 @@ Use bounded `search` across permitted Inbox and filed evidence. Check `coverage`
 
 ## Legacy recall
 
+When `brain_status.filing.legacyInbox` is true, search both Inbox and filed notes. Cite the path actually inspected. A verified Inbox receipt can support recall before daily filing. Verify any later destination before citing it. Do not initiate or complete filing during recall.
+
 1. Discover the connected Brain's actual tool names; client prefixes vary. Call `brain_status`. Read `brain://policy` when supported; tool-only clients use `inspect(path)` for `BRAIN.md`, `AGENTS.md`, `CONTEXT.md` and `PARA.md`, then the relevant owner retrieval contract. Use policy already read in this session unless it changed. Missing policy is not permission to expand access.
 2. Start with bounded `search(query, limit: 5)` for names, identifiers and phrases. Try useful synonyms if needed; current search is lexical. Use `recall` for an assessed shortlist only when the query and candidate content may be sent to the service's external evaluator. Excluded notes remain accessible through authorized `search` and `inspect`.
 3. Inspect the full relevant notes and a few useful linked notes. Verify original sources when currency or accuracy matters. Separate original evidence, reported claims, interpretation and contradictions; later evidence may supersede an older decision.
