@@ -17,14 +17,15 @@ import { categories } from '../src/shared.ts';
 import type { Source, WorkItem, BrainSnapshot, Judge, Note, Operation, RememberInput, RecallJudge, ConnectionJudge, Connection, MemoryCategory, RecallResult, RecallHit, AssessMemoryInput, Assessment, AssessmentNote, WriteAssessor } from '../src/shared.ts';
 
 type Origin = Principal & { governed:number };
-const candidateSchema=z.object({path:z.string().max(512),markdown:z.string().min(1).refine(v=>Buffer.byteLength(v)<=131072,'Note exceeds 128 KiB'),sources:z.array(z.object({title:z.string().min(1).max(300),uri:z.string().min(1).max(2000).refine(v=>/^(https?:|obsidian:|urn:)/.test(v),'Source must be a URL or URN'),observedAt:z.iso.datetime({offset:true}),excerpt:z.string().min(1).max(6000).optional()})).min(1).max(20),expectedRevision:z.string().max(100).nullable(),idempotencyKey:z.string().min(8).max(128)}).strict();
+const safeRevision=z.string().max(100).refine(s=>!hasProhibitedMaterial(s),'Invalid revision');
+const candidateSchema=z.object({path:z.string().max(512),markdown:z.string().min(1).refine(v=>Buffer.byteLength(v)<=131072,'Note exceeds 128 KiB'),sources:z.array(z.object({title:z.string().min(1).max(300),uri:z.string().min(1).max(2000).refine(v=>/^(https?:|obsidian:|urn:)/.test(v),'Source must be a URL or URN'),observedAt:z.iso.datetime({offset:true}),excerpt:z.string().min(1).max(6000).optional()}).strict()).min(1).max(20),expectedRevision:safeRevision.nullable(),idempotencyKey:z.string().min(8).max(128)}).strict();
 export const rememberSchema=candidateSchema.extend({assessment:z.object({id:z.string().min(1).max(128),claimToken:z.string().min(1).max(128),reason:z.string().trim().min(1).max(1000)}).strict().optional(),relatedAssessmentId:z.string().min(1).max(128).optional()}).refine(v=>!(v.assessment&&v.relatedAssessmentId),'Supply a primary assessment or a related assessment, not both');
 const isCaptureInbox=(path:string)=>path.startsWith('00 Inbox/');
-export const promoteSchema=rememberSchema.safeExtend({expectedDestinationRevision:z.string().min(1).max(100).optional(),sourcePath:z.string().min(1).max(512),expectedRevision:z.string().min(1).max(100),claimToken:z.string().min(1).max(128).optional()});
+export const promoteSchema=rememberSchema.safeExtend({expectedDestinationRevision:safeRevision.min(1).optional(),sourcePath:z.string().min(1).max(512),expectedRevision:safeRevision.min(1),claimToken:z.string().min(1).max(128).optional()});
 export const assessMemorySchema=candidateSchema.extend({intent:z.enum(['capture','consolidate','promote']),sourcePath:z.string().min(1).max(512).optional(),contextPaths:z.array(z.string().min(1).max(512)).max(5).refine(v=>new Set(v).size===v.length,'Context paths must be distinct').optional()})
   .refine(v=>v.intent==='promote'?!!v.sourcePath&&!!v.expectedRevision:!v.sourcePath,'Only promotion requires a source path and revision')
   .refine(v=>v.sources.some(s=>!!s.excerpt?.trim()),'Assessment requires a verified source excerpt');
-export const undoMemorySchema=z.object({operationId:z.string().min(1).max(128),expectedRevision:z.string().min(1).max(100),reason:z.string().trim().min(1).max(1000),idempotencyKey:z.string().min(8).max(128)}).strict();
+export const undoMemorySchema=z.object({operationId:z.string().min(1).max(128),expectedRevision:safeRevision.min(1),reason:z.string().trim().min(1).max(1000),idempotencyKey:z.string().min(8).max(128)}).strict();
 export class BrainStore {
   readonly db:DatabaseSync; readonly vault:string; readonly judge:Judge; readonly accept:Set<string>;
   readonly index:NoteIndex;
@@ -149,6 +150,9 @@ export class BrainStore {
   }
   private assessable(note:Note){
     if(!note.assessmentAllowed||!this.readable(note))return false;
+    if(!this.intakePolicy&&note.privacy&&(
+       /^(?:work|client)/.test(note.privacy.scope)||
+       (this.allowPrivateSynthesis&&this.privateScopes.includes(note.privacy.scope)&&note.privacy.portability!=='portable')))return false;
     if(!this.intakePolicy&&!this.hasGovernedRecords)return true;
     const op=this.originForNote(note);
     if(!this.intakePolicy)return !op||!this.origin(op.id)?.governed;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {BrainStore} from '../server/store.ts';
+import {BrainStore,assessMemorySchema,rememberSchema} from '../server/store.ts';
 import {safeSource,canFile,canRead,canSendToClaude,canStoreInbox,intakePolicySchema, type IntakePolicy} from '../server/policy.ts';
 import {createHandler} from '../server/http.ts';
 import {fixture as authFixture,origin} from './auth-fixture.ts';
@@ -189,5 +189,22 @@ test('removing strict grants cannot disclose edited or moved records after resta
   await store.asPrincipal(reader,async()=>{
     await assert.rejects(store.inspect('Edited.md'),/not found/i);
     assert.deepEqual(await store.search('fixtureevidence'),[]);
+  });
+});
+
+test('nested privacy does not silently disappear and private domains stay local on missing portability',async t=>{
+  const {store,vault}=await fixture(t,{legacy:true,evaluator:true});
+  const input=candidate();
+  for(const schema of [rememberSchema,assessMemorySchema]){
+    const extra=schema===assessMemorySchema?{intent:'capture'}:{};
+    assert.equal(schema.safeParse({...input,...extra,sources:[{...source,excerpt:'Synthetic',contains_client_data:true}]}).success,false);
+  }
+  assert.equal(rememberSchema.safeParse({...input,expectedRevision:'password: synthetic'}).success,false);
+  await store.asPrincipal(writer,async()=>{
+    for(const yaml of ['source: https://example.test/?token=synthetic','sources: [{title: Source, uri: "urn:demo:safe", observedAt: date, contains_client_data: true}]']){
+      await assert.rejects(store.remember({...input,markdown:input.markdown.replace('confidence: low',yaml)},'test'),denied);
+    }
+    await writeFile(join(vault,'History.md'),'---\nscope: finance\nsensitivity: normal\n---\nhistoryfixture');
+    await store.recall('historyfixture');
   });
 });

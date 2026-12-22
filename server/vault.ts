@@ -52,6 +52,24 @@ export function parseNote(path:string, markdown:string, modifiedAt:string):Note 
   const body=fm?markdown.slice(fm[0].length):markdown;
   const sources:Source[]=Array.isArray(meta.sources)?meta.sources.filter((s:any)=>s&&typeof s.title==='string'&&typeof s.uri==='string'&&typeof s.observedAt==='string'):[];
   if('sources' in meta&&(!Array.isArray(meta.sources)||meta.sources.length!==sources.length||sources.some(s=>!safeSource(s.uri))))invalidPrivacy=true;
+  if(sources.some(s=>Object.keys(s).some(k=>!['uri','title','observedAt','excerpt'].includes(k))||
+     (s.excerpt!==undefined&&typeof s.excerpt!=='string')))invalidPrivacy=true;
+  // Nested boundary declarations must not be mistaken for an ordinary summary.
+  const visited=new WeakSet<object>();
+  const inspectMetadata=(node:unknown,depth:number):boolean=>{
+    if(depth>25)return false;
+    if(!node||typeof node!=='object'||visited.has(node))return true;
+    visited.add(node);
+    for(const [name,value] of Object.entries(node)){
+      const key=name.replace(/[\s_-]/g,'').toLowerCase();
+      if(depth&&['sensitivity','portability','scope','containsclientdata','privacy','containspii','containscredentials','containssecrets'].includes(key))return false;
+      if(['source','sourceref','sourceurl','sourceuri','uri','url'].includes(key)&&typeof value==='string'&&
+        /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value.trim())&&!safeSource(value))return false;
+      if(!inspectMetadata(value,depth+1))return false;
+    }
+    return true;
+  };
+  if(!inspectMetadata(meta,0))invalidPrivacy=true;
   const ordinaryPath = !path.split('/').some(p=>p.startsWith('_')||/^(AGENTS|BRAIN|CONTEXT|PARA|SKILL|CLAUDE|GEMINI|README)\.md$/i.test(p));
   const eligible = ordinaryPath && !invalidPrivacy && !isManagedMemory(path) && !hasProhibitedMaterial(markdown);
   const privatePersonalStorage = eligible && scope==='personal' && sensitivity==='high' && portability==='private' && meta.contains_client_data===false;
