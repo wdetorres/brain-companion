@@ -3,7 +3,7 @@ import type { Stats } from 'node:fs';
 import { resolve, relative, dirname, posix, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parse } from 'yaml';
-import { hasProhibitedMaterial, isManagedMemory, safeSource } from './policy.ts';
+import { hasProhibitedMaterial, managedNote, safeSource } from './policy.ts';
 import { createNoteResolver } from '../src/links.ts';
 import { categories, type MemoryCategory } from '../src/shared.ts';
 import type { Note, Source } from '../src/shared.ts';
@@ -71,7 +71,7 @@ export function parseNote(path:string, markdown:string, modifiedAt:string):Note 
   };
   if(!inspectMetadata(meta,0))invalidPrivacy=true;
   const ordinaryPath = !path.split('/').some(p=>p.startsWith('_')||/^(AGENTS|BRAIN|CONTEXT|PARA|SKILL|CLAUDE|GEMINI|README)\.md$/i.test(p));
-  const eligible = ordinaryPath && !invalidPrivacy && !isManagedMemory(path) && !hasProhibitedMaterial(markdown);
+  const eligible = ordinaryPath && !invalidPrivacy && !managedNote({path,markdown}) && !hasProhibitedMaterial(markdown);
   const privatePersonalStorage = eligible && scope==='personal' && sensitivity==='high' && portability==='private' && meta.contains_client_data===false;
   const assessmentAllowed = eligible && meta.contains_client_data !== true && ['','normal','public','personal'].includes(sensitivity) && ['', 'portable'].includes(portability) && (!/^(work|client)/.test(scope) || portability === 'portable');
   return {path,privacy,invalidPrivacy,assessmentAllowed,privatePersonalStorage,reviewReason:typeof meta.review_reason==='string'?meta.review_reason.slice(0,1000):undefined,category:categories.includes(meta.memory_category ?? meta.type) ? (meta.memory_category ?? meta.type) as MemoryCategory : undefined,title:typeof meta.title==='string'?meta.title:body.match(/^#\s+(.+)$/m)?.[1]||basename(path,'.md'),folder:folderFor(path),markdown,body,revision:revision(markdown),links:[],unresolved:[],tags:Array.isArray(meta.tags)?meta.tags.filter((s:unknown)=>typeof s==='string'):[],sources,modifiedAt};

@@ -1,5 +1,16 @@
 # Write outcomes and recovery
 
+## V2 delivery
+
+1. `recorded` means searchable, with the file pending. Keep the marker open and the same delivery key. Inspect by `memoryId` or retry the identical request. Never invent a path or count this as physical delivery.
+2. For `inbox` or an authorized `filed` equivalent, match the receipt against `inspect` and a `search` hit. Verify memory and operation IDs, path, status, revision, source reference, system, observed date and the actual claim. Recheck changed results. Device sync is unconfirmed. No parent edit, assessment or client promotion is required.
+3. Persist the verified receipt in the source owner's external checkpoint before acknowledging the exact marker. Check client, policy revision, marker token and source version at both steps. A shared result never authorizes another collector's marker. Stop page progress at the first gap. An unavailable source or checkpoint keeps the marker pending.
+4. On `RETENTION_DENIED` keep evidence at origin with its real labels. On `KEY_REUSED` inspect the prior operation. A changed contribution needs its own key. Preserve the identical request and key on uncertain outcomes. Stop here for V2.
+
+## Legacy outcomes
+
+Retain the lane's existing source, stage, parent and link checks. For an assessed write inspect the operation's `assessment.id` and verify the assessment's `progress.resolution.operationId` points back to that operation. Report both IDs without claim tokens. Keep the checkpoint pending on any mismatch. Skip Jev for approved private synthesis. In Inbox-first mode check the exact stage and destination revisions before promotion. The automatic acceptance settings below concern direct writes.
+
 | Result | Meaning and next action |
 |---|---|
 | `applied` | Written in the server vault. Inspect the saved note and required navigation; check sync separately. |

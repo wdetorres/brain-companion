@@ -7,6 +7,16 @@ description: Check Brain health or perform specifically authorized link and inde
 
 Establish whether this run is a read-only health check or an authorized maintenance action before choosing tools. Keep existing source scope, budgets, schedules and notification rules.
 
+Discover the authenticated MCP tools and their input schemas, ignoring client prefixes. Read server instructions and `brain://policy` where available. Tool-only clients use the supplied contract and actual schemas. V2 readers have `search` and `inspect` by `memoryId`. Writers also have `remember` with `text` and `source`. Legacy clients have `brain_status` and path-based writes. Follow only the assigned profile. If permission or profile is uncertain, keep work pending. Scheduled MCP-only jobs never fall back to local tools.
+
+## V2 maintenance
+
+Use only bounded `search` and `inspect`. Report observed coverage, sync observations, missing evidence and `recorded` items still awaiting a file. The service owns filing. Never claim work, repair links, invoke Jev, update checkpoints or acknowledge queues. Report missing capabilities and stop here for V2.
+
+## Legacy maintenance
+
+Limit any authorized changes to legacy-owned records. Keep private synthesis out of Jev. In Inbox-first mode stage permanent link edits as separate exact Markdown changes under the legacy capture contract.
+
 Discover tools, call `brain_status`, and read `brain://policy`. If resources are unavailable, inspect `BRAIN.md`, `AGENTS.md`, `CONTEXT.md` and `PARA.md` plus the relevant owner maintenance contract. Reuse current policy already read in this session. Missing tools or runtime access are limitations to report, not permission to substitute another procedure.
 
 ## Health check

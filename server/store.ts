@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { canFile, canRead, canSendToJev, canStoreInbox, hasProhibitedMaterial, intakePolicySchema, isManagedMemory, legacyCanStore, RetentionDenied, safeSource, type IntakePolicy, type Labels, type Principal } from './policy.ts';
+import { canFile, canRead, canSendToJev, canStoreInbox, hasProhibitedMaterial, intakePolicySchema, isManagedMemory, managedNote, legacyCanStore, RetentionDenied, safeSource, type IntakePolicy, type Labels, type Principal } from './policy.ts';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { mkdir, readFile, rename, open, unlink, stat, link } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -59,7 +59,7 @@ export class BrainStore {
   }
   private permitted(note:Note,sources:Source[],p:Principal|undefined,action:'inbox'|'read'|'file'|'jev'){
     const labels=note.privacy;
-    if(!labels || note.invalidPrivacy || labels.containsClientData===true || isManagedMemory(note.path))return false;
+    if(!labels || note.invalidPrivacy || labels.containsClientData===true || managedNote(note))return false;
     if(!this.intakePolicy)return action==='jev'?note.assessmentAllowed===true:legacyCanStore(p,labels,this);
     if(!p || labels.containsClientData!==false || !sources.length)return false;
     const check=action==='read'?canRead:action==='file'?canFile:action==='jev'?canSendToJev:undefined;
@@ -130,7 +130,7 @@ export class BrainStore {
   }
   private readableOperation(op:Operation):boolean{
     if(!this.principal)return true;
-    if(isManagedMemory(op.path)||(op.status==='needs_attention'&&!this.retainable(op)))return false;
+    if(managedNote({path:op.path,markdown:op.proposed})||(op.status==='needs_attention'&&!this.retainable(op)))return false;
     const origin=this.origin(op.id);
     if(!this.intakePolicy)return !origin?.governed;
     if(origin?.userId!==this.principal.userId)return false;
@@ -143,7 +143,7 @@ export class BrainStore {
   }
   private readable(note:Note){
     if(!this.principal)return true;
-    if(isManagedMemory(note.path))return false;
+    if(managedNote(note))return false;
     if(!this.intakePolicy&&!this.hasGovernedRecords)return true;
     const op=this.originForNote(note);
     return op?this.readableOperation(op):!this.intakePolicy;
@@ -187,9 +187,9 @@ export class BrainStore {
     if(this.hasGovernedRecords&&!this.intakePolicy)this.intakePolicy={version:'policy-missing',grants:[]};
     this.db.exec('CREATE TABLE IF NOT EXISTS connections (id TEXT PRIMARY KEY, payload TEXT NOT NULL)');
     this.db.exec('CREATE TABLE IF NOT EXISTS assessments (id TEXT PRIMARY KEY, idem TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, payload TEXT NOT NULL, progress TEXT NOT NULL DEFAULT \'{}\')');this.writeAssessor=options.writeAssessor;
-    if(this.db.prepare('SELECT value FROM metadata WHERE key=?').get('noteParserVersion')?.value!=='5'){
+    if(this.db.prepare('SELECT value FROM metadata WHERE key=?').get('noteParserVersion')?.value!=='6'){
       this.db.exec('DROP TABLE IF EXISTS note_index; DROP TABLE IF EXISTS note_fts');
-      this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('noteParserVersion','5');
+      this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('noteParserVersion','6');
     }
     this.index=new NoteIndex(this.db,this.vault);
     this.work=new WorkQueue(this.db);
@@ -261,7 +261,7 @@ export class BrainStore {
   private observe(notes:Note[]){
     const pending=this.db.prepare("SELECT payload FROM operations WHERE json_extract(payload,'$.status')='pending'").all() as {payload:string}[];
     for(const row of pending){const op:Operation=JSON.parse(row.payload);if(op.promotion||op.undo||!this.retainable(op))continue;const current=notes.find(n=>n.path===op.path);op.status=current?.revision===revision(op.proposed)?'applied':'needs_attention';op.reason=op.status==='applied'?'Recovered committed write after restart':'Interrupted write retained for inspection';if(op.status==='applied')op.revision=current!.revision;this.save(op);if(op.status==='applied'){this.markObserved(current!);this.recordCategory(op);this.completeNoteWork(op);}else if(!op.resolution&&op.assessment?.role!=='primary'&&op.decision?.outcome!=='not_worth_remembering')this.work.enqueue('operation:'+op.id,revision(op.proposed),op.path,'proposal',op.reason,op.id);}
-    for(const n of notes){if(isManagedMemory(n.path))continue;const prev=this.db.prepare('SELECT revision,markdown FROM observed WHERE path=?').get(n.path) as {revision:string;markdown:string}|undefined;
+    for(const n of notes){if(managedNote(n))continue;const prev=this.db.prepare('SELECT revision,markdown FROM observed WHERE path=?').get(n.path) as {revision:string;markdown:string}|undefined;
       if(prev&&prev.revision!==n.revision){this.work.stale('note:'+n.path);this.save({id:randomUUID(),path:n.path,actor:'Obsidian / external',at:new Date().toISOString(),status:'external',reason:'Observed a change outside the memory API',before:prev.markdown,proposed:n.markdown,sources:n.sources,revision:n.revision});if(n.assessmentAllowed!==false&&n.folder!=='inbox')this.work.enqueue('note:'+n.path,n.revision,n.path,'review','Review changed context and links');}
       if(n.folder==='inbox')this.work.enqueue('note:'+n.path,n.revision,n.path,'inbox',n.reviewReason||'Verify sources and filing destination');
       if(!prev||prev.revision!==n.revision)this.markObserved(n);
@@ -449,7 +449,7 @@ export class BrainStore {
     c.status=op.status==='applied'?'accepted':'stale';this.saveConnection(c);return c;
   });}
   private canAccessWork(job:WorkItem,notes:Note[],write=false){
-    if(isManagedMemory(job.path))return false;
+    if(isManagedMemory(job.path)||notes.some(n=>n.path===job.path&&managedNote(n)))return false;
     if(job.operationId){
       const op=this.operationRecord(job.operationId);
       if(!op||!this.readableOperation(op)||(job.kind==='proposal'&&!this.reviewable(op)))return false;
