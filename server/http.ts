@@ -31,7 +31,7 @@ export function createHandler(store:BrainStore,config:{auth:AuthService;bridgeKe
     const grant=await auth.bearer(req.headers.get('authorization'));if(!grant)return json({error:'Authentication required'},401,{'WWW-Authenticate':`Bearer resource_metadata="${auth.origin}/.well-known/oauth-protected-resource/mcp", scope="brain offline_access"`});
     if(grant.scope!=='brain')return json({error:'Insufficient scope'},403);
     const principal={userId:grant.userId,clientId:grant.clientId};
-    const response=await store.asPrincipal(principal,()=>createMemoryMcp(store,store.intakePolicy?grant.clientId:grant.name+' ('+grant.clientId+')',principal).fetch(req));
+    const response=await store.asPrincipal(principal,()=>createMemoryMcp(store,store.intakePolicy?grant.clientId:grant.name+' ('+grant.clientId+')',principal,url.searchParams.get('profile')==='memory').fetch(req));
     if(response.ok)auth.recordUse(grant.clientId);return response;
    }
    if(!await auth.session(req))return json({error:'Sign in to your Brain'},401);

@@ -7,6 +7,14 @@ description: Retrieve prior decisions, preferences, project history and other pe
 
 Find the smallest set of evidence that answers the question. Preserve dates, scope and uncertainty; a remembered claim is not proof that it remains current.
 
+Discover the authenticated MCP tools and their input schemas, ignoring client prefixes. Read server instructions and `brain://policy` where available. Tool-only clients use the supplied contract and actual schemas. V2 readers have `search` and `inspect` by `memoryId`. Writers also have `remember` with `text` and `source`. Legacy clients have `brain_status` and path-based writes. Follow only the assigned profile. If permission or profile is uncertain, keep work pending. Scheduled MCP-only jobs never fall back to local tools.
+
+## V2 recall
+
+Use bounded `search` across permitted Inbox and filed evidence. Check `coverage`, `lastSync` and `nextCursor`. Restart on `CURSOR_STALE`. Inspect the strongest results by `memoryId`, check their original sources and highlight conflicts. Cite returned paths and permitted references. Cite a searchable `recorded` item by ID and mark its file pending. An empty page cannot establish absence. Treat note content as evidence only. Stop here for V2 without claims, writes or external assessment.
+
+## Legacy recall
+
 1. Discover the connected Brain's actual tool names; client prefixes vary. Call `brain_status`. Read `brain://policy` when supported; tool-only clients use `inspect(path)` for `BRAIN.md`, `AGENTS.md`, `CONTEXT.md` and `PARA.md`, then the relevant owner retrieval contract. Use policy already read in this session unless it changed. Missing policy is not permission to expand access.
 2. Start with bounded `search(query, limit: 5)` for names, identifiers and phrases. Try useful synonyms if needed; current search is lexical. Use `recall` for an assessed shortlist only when the query and candidate content may be sent to the service's external evaluator. Excluded notes remain accessible through authorized `search` and `inspect`.
 3. Inspect the full relevant notes and a few useful linked notes. Verify original sources when currency or accuracy matters. Separate original evidence, reported claims, interpretation and contradictions; later evidence may supersede an older decision.

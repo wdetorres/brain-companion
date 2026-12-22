@@ -11,13 +11,21 @@ flowchart LR
   H -->|Optional eligible excerpts| J[Jev]
 ```
 
-The fourteen tools are `brain_status`, `search`, `recall`, `inspect`, `assess_memory`, `remember`, `undo_memory`, `list_work`, `claim_work`, `finish_work`, `review_memory`, `promote`, `suggest_connections`, and `review_connection`. The [agent guide](agent-guide.md) is also served as `brain://guide`. `brain://policy` exposes the owner's local policy files to authorized clients.
+## Authenticated client profiles
 
-## Retrieval and external assessment
+The optional `BRAIN_INTAKE_POLICY` binds a profile to a client ID and a policy revision. A V2 grant scopes source namespaces, approved synthesis, scopes and actions. Read access exposes `search` and `inspect`. A writer also needs `inbox` with `read` to discover `remember`. Instructions and `brain://policy` describe the effective contract. Whole historical vault access via `vaultReaders` needs a pinned owner and explicit client inclusion. Check actual coverage.
+
+V2 records an authorized contribution, searchable text and pending work together in SQLite. A `recorded` receipt precedes verified Markdown. Only `inbox` or `filed` can satisfy the [delivery checks](agent-guide.md#v2-delivery-and-checkpoints). The service owns filing and link updates. Storage, filing and provider access are independent. Keep private synthesis out of Jev. Preserve both state and vault when backing up.
+
+## Legacy clients
+
+The fourteen legacy tools are `brain_status`, `search`, `recall`, `inspect`, `assess_memory`, `remember`, `undo_memory`, `list_work`, `claim_work`, `finish_work`, `review_memory`, `promote`, `suggest_connections`, and `review_connection`. The [agent guide](agent-guide.md) is also served as `brain://guide`. `brain://policy` exposes the owner's local policy files to authorized clients.
+
+## Legacy retrieval and external assessment
 
 SQLite FTS5 supplies lexical search. The index reuses parsed notes using inode, size, and timestamps; refresh still reconciles filesystem metadata and links. There is no semantic embedding service. `search` and `inspect` are local operations. `recall` sends a bounded eligible shortlist and the query to Jev. Assessment and connection tools also make external requests; see [privacy boundaries](../SECURITY.md).
 
-## Writes and shared work
+## Legacy writes and shared work
 
 `assess_memory` stores a candidate and advisory feedback without writing a note. The agent decides and commits using `remember`, an assessment reference/reason, a fresh revision, and a separate idempotency key. Direct `remember` remains supported without assessment. Jev failure does not veto an otherwise permitted commit.
 
@@ -31,6 +39,6 @@ Inbox notes, changed observed notes, interrupted assessments, and retained propo
 
 Follow the [README setup](../README.md#deploy). Run one persistent service and use your own canonical HTTPS origin. The optional Vercel bridge forwards only selected routes and requires a shared secret on the backend. Browser sessions and OAuth grants remain required behind the bridge.
 
-There is no tenant or per-folder isolation. All owner-authorized clients can read all indexed notes, including those excluded from Jev. Privacy labels control external assessment and capture routing, not client read access. Notes and external excerpts may contain prompt injection; clients must treat them as data.
+There is no tenant or per-folder isolation. Legacy clients can read all indexed notes, including those excluded from Jev. Do not rely on V2 grant restrictions to limit a legacy client. Notes and external excerpts may contain prompt injection; clients must treat them as data.
 
 Back up both vault and state, retain sync credentials privately, and verify restore separately. The app has no built-in scheduler for agent review, no off-host backup service, and no promise that a successful server write has already reached another device. Keep any owner-specific collectors, schedules, and operating records outside this repository.

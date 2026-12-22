@@ -2,9 +2,9 @@
 
 A personal second brain shared across your agents, with Markdown notes and a browser for exploring them. Built for one owner and their authorized MCP clients; others can run their own instance. This is a self-hosted personal project, with no shared signup service or tenant isolation.
 
-Agents read sources, check duplicates, and write final Markdown. Optional Jev assessments provide advice about quality, recall, and connections. Enabled writes commit the agent's text without a model approval gate. Notes remain usable in Obsidian.
+Agents verify sources and check for duplicates. With the optional V2 profile they contribute sourced summaries and the service handles filing. Legacy clients write final Markdown. Optional Jev assessments provide advice about quality, recall, and connections. Enabled writes commit the agent's text without a model approval gate. Notes remain usable in Obsidian.
 
-The public **Docs** page at `/docs` covers architecture, all fourteen MCP tools, the four agent skills, and self-hosting. It works without authentication on the standalone server and Vercel frontend.
+The public **Docs** page at `/docs` covers architecture, the fourteen legacy MCP tools, the four agent skills, and self-hosting. It works without authentication on the standalone server and Vercel frontend.
 
 ## Try the sample Brain
 
@@ -32,15 +32,15 @@ Create your own Google OAuth **Web application** client with callback `http://lo
 
 The first successful login pins the configured owner's verified Google subject. Another Google account cannot take over that instance. See [Google sign-in](docs/google-sso.md) for production callbacks and identity changes.
 
-Keep `VAULT_PATH` and `STATE_PATH` outside version control; the default `data/` is ignored. Use a separate server vault, never the folder already synced by a desktop Obsidian process. Keep `AUTO_ACCEPT` empty and `SYNC_ENABLED=false` until synthetic tests and backups are ready. Set `AUTO_ACCEPT=new,update` to permit captures and edits; add `promote` only if you want Inbox filing. These settings do not disable explicit connection review, claims, or other authorized mutations.
+Keep `VAULT_PATH` and `STATE_PATH` outside version control; the default `data/` is ignored. Use a separate server vault, never the folder already synced by a desktop Obsidian process. For legacy direct writes, keep `AUTO_ACCEPT` empty and `SYNC_ENABLED=false` until synthetic tests and backups are ready. Set `AUTO_ACCEPT=new,update` to permit captures and edits; add `promote` only if you want Inbox filing. These settings do not disable explicit connection review, claims, or other authorized mutations.
 
 A Jev key is optional. Search, inspection, and enabled writes work without it. Set `JEV_API_KEY` only on your backend if you want advisory assessments, assessed recall, and connection suggestions. Those operations send selected text to an external service and may incur charges. Read the [privacy and trust boundaries](SECURITY.md) before enabling them.
 
 ## Connect an agent
 
-Deploy your own HTTPS service, add **your origin + `/mcp`** to a compatible remote MCP client, and complete owner OAuth. Install the [four portable workflows](docs/skill-migration.md) or use the served `brain://guide`. A skill does not supply credentials or access to anyone else's Brain. This repository does not grant access to the maintainer's personal service.
+Deploy your own HTTPS service, add **your origin + `/mcp`** to a compatible remote MCP client, and complete owner OAuth. Install the [four portable workflows](docs/skill-migration.md) or follow the [agent guide](docs/agent-guide.md). A skill does not supply credentials or access to anyone else's Brain. This repository does not grant access to the maintainer's personal service.
 
-Start with `brain_status`, bounded `search`, and `inspect`. Use synthetic notes to verify a capture and an exact retry before connecting private sources. The [agent guide](docs/agent-guide.md) covers assessment advice, commits, review, undo, and filing. [Architecture and limits](docs/harness.md) describe the single-owner model.
+Discover authenticated tools first. V2 readers use `search` and `inspect`. Writers also use `remember` for approved summaries, including authorized private synthesis without Jev. Only `inbox` or `filed` confirms a file. A `recorded` receipt is searchable while delivery remains pending. See [intake setup](docs/intake.md) for policy options. Legacy clients start with `brain_status`, bounded `search` and `inspect`. Use synthetic notes to verify a capture and an exact retry before connecting private sources. The [agent guide](docs/agent-guide.md) covers assessment advice, commits, review, undo, and filing. [Architecture and limits](docs/harness.md) describe the single-owner model.
 
 Non-owner sign-ins lead to a personal-instance screen with the source code and an optional hosted-version waitlist. Visitors can also join directly from the public landing page, without signing in. **Settings → Visitor interest** shows aggregate code-link clicks and waitlist emails, with CSV export and removal. Click counts are not unique visitors; waitlist emails are unverified and no email is sent automatically. These records stay in the existing state database and never become vault notes. No separate analytics service is needed.
 
@@ -92,3 +92,5 @@ The source is in `server/` (auth, MCP, vault and history), `src/` (Explorer), `a
 ## License
 
 Wilson-owned code, documentation, skills, and synthetic examples are [MIT licensed](LICENSE). Bundled dependencies, logos, fonts, and external services retain their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Product names and marks identify compatible tools and do not imply endorsement.
+
+See [daily filing and rollout](docs/filing-rollout.md) for MCP profiles, service recovery and Claude configuration.

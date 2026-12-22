@@ -12,9 +12,13 @@
     "start": "node --env-file-if-exists=.env server/main.ts",
     "dev": "node --env-file-if-exists=.env --watch server/main.ts",
     "check": "tsc --noEmit",
+    "test:filing": "node scripts/evaluate-filing.ts",
+    "bench:memory": "node scripts/benchmark-memory.ts",
+    "migrate:memory": "node scripts/migrate-memory.ts",
     "evaluate": "node --env-file-if-exists=.env scripts/evaluate.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.24.0",
     "@better-auth/mcp": "1.7.28",
     "@better-auth/oauth-provider": "1.7.28",
     "@modelcontextprotocol/server": "2.3.1",

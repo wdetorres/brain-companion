@@ -1,5 +1,13 @@
 # Actions for a claimed item
 
+V2 uses read-only `search` and `inspect` for review. Leave `recorded` deliveries pending. Stop here for V2. The remaining actions apply only to legacy-owned work.
+
+## Legacy Inbox-first stages
+
+Check `brain_status.writeMode`, ownership, source access, duplicates, current stage and destination revisions and the existing parent. Keep approved private synthesis out of Jev. No separate Inbox claim is required for Inbox-first promotion. Honor existing leases. If authorized, `promote` the exact inspected stage with verified sources and `expectedRevision`, adding `expectedDestinationRevision` only for an existing target. Change staged text first if necessary. Verify applied operations, destination, links and required parent work. For assessed writes compare the operation's `assessment.id` with the assessment and its `progress.resolution.operationId` with the operation ID. Report both IDs without claim tokens. Leave failed checks pending.
+
+The Inbox filing procedure below is for legacy direct mode only.
+
 ## Interrupted assessment or commit
 
 Inspect `assessmentId`, its `progress.operationId` when present, and the actual target before deciding. Reopen original evidence and current revisions; stored excerpts and scores do not establish current truth. Claim the assessment job before resuming. Reuse its immutable result and original commit key/payload if recovering an uncertain write. A replacement claim token may replace the expired token without changing content or the decision reason. Inspect completion first; never write twice because a response was lost.

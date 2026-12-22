@@ -1,0 +1,44 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {BrainStore} from '../server/store.ts';
+import {Intake} from '../server/intake.ts';
+import {intakePolicySchema} from '../server/policy.ts';
+
+const a={userId:'1',clientId:'a'},b={userId:'1',clientId:'b'};
+const policy=intakePolicySchema.parse({version:'1',grants:['a','b'].map(clientId=>({clientId,profile:'v2',sources:['urn:demo:'],scopes:['career'],content:'approved_synthesis',actions:clientId==='a'?['inbox','read']:['read']}))});
+const note={idempotencyKey:'capture-001',text:'Sample award',source:{system:'issuer',ref:'urn:demo:42',observedAt:'2026-01-01T00:00:00Z'},privacy:{scope:'career',portability:'private',sensitivity:'normal',containsClientData:false},confidence:'verified'} as const;
+
+test('durable visibility under an interrupted projection and stable cross-client identity',async t=>{
+ const root=await mkdtemp(join(tmpdir(),'intake-')),vault=join(root,'vault');
+ const open=()=>new BrainStore({vault,data:join(root,'state'),writeMode:'inbox-first',intakePolicy:policy,judge:async()=>{throw Error('offline')}});
+ let store=open(), api=new Intake(store,policy);
+ t.after(async()=>{store.close();await rm(root,{recursive:true,force:true});});
+ const first=api.record(a,note);
+ assert.equal(first.status,'recorded');
+ assert.equal(api.search(b,{query:'award'}).items.length,1);
+ assert.equal(api.search({...b,userId:'2'},{query:'award'}).items.length,0);
+ assert.throws(()=>api.record(b,note),/RETENTION_DENIED/);
+ assert.throws(()=>api.record(a,{...note,text:'Other'}),/KEY_REUSED/);
+ assert.throws(()=>api.record(a,{...note,privacy:{...note.privacy,containsClientData:true}}),/RETENTION_DENIED/);
+ store.close();store=open();api=new Intake(store,policy);
+ assert.equal(api.record(a,note).memoryId,first.memoryId);
+ const saved=await api.materialize(first.memoryId);
+ assert.equal(saved.status,'inbox');
+ assert.equal(api.record(a,{...note,idempotencyKey:'capture-002'}).memoryId,saved.memoryId);
+ assert.ok((await readFile(join(vault,saved.path!),'utf8')).includes(note.text));
+ assert.equal(api.search(b,{query:'award'}).items.length,1);
+ assert.equal(api.inspect(b,{memoryId:first.memoryId}).text,note.text);
+ assert.throws(()=>api.inspect({...b,clientId:'c'},{memoryId:first.memoryId}));
+ assert.equal((await store.listWork({kind:'inbox'})).length,0);
+ const other=api.record(a,{...note,idempotencyKey:'capture-003',text:'Second fact'});
+ assert.notEqual(other.memoryId,first.memoryId);
+ await mkdir(join(vault,'00 Inbox'),{recursive:true});
+ const target=join(vault,'00 Inbox',other.memoryId+'.md');
+ await writeFile(target,'Edited in Obsidian');
+ assert.equal((await api.materialize(other.memoryId)).status,'recorded');
+ assert.equal(await readFile(target,'utf8'),'Edited in Obsidian');
+ assert.equal(api.search(b,{query:'second'}).items.length,1);
+});

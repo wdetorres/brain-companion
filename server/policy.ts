@@ -46,8 +46,8 @@ const grantSchema=z.object({
   profile:z.enum(['legacy','v2']).optional(),
 }).strict();
 export const intakePolicySchema=z.object({
-  version:identifier,ownerId:identifier.optional(),grants:z.array(grantSchema).max(512),
-}).strict().refine(p=>p.grants.every(g=>p.grants.every(other=>g.clientId!==other.clientId || (g.profile??'legacy')===(other.profile??'legacy'))),'A client must have one profile');
+  version:identifier,ownerId:identifier.optional(),vaultReaders:z.array(identifier).max(512).optional(),grants:z.array(grantSchema).max(512),
+}).strict().refine(p=>!p.vaultReaders?.length||!!p.ownerId,'Vault reads require a pinned owner').refine(p=>p.grants.every(g=>p.grants.every(other=>g.clientId!==other.clientId || (g.profile??'legacy')===(other.profile??'legacy'))),'A client must have one profile');
 export type IntakePolicy=z.infer<typeof intakePolicySchema>;
 type Grant=IntakePolicy['grants'][number];
 const known=new Set(['normal','private','high','internal','public','personal']);
@@ -86,6 +86,9 @@ export function canSendToJev(p:Principal,source:SourceClass,labels:Labels,policy
     && grants(p,source,labels,policy).some(g=>g.actions.includes('jev'));
 }
 export const isManagedMemory=(path:string)=>/(?:^|\/)m_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.md$/i.test(path);
+
+export const hasMemoryMarker=(text:string)=>/^(?:memory_id|["']memory_id["'])\s*:/m.test(text);
+export const managedNote=(n:{path:string;markdown:string})=>isManagedMemory(n.path)||hasMemoryMarker(n.markdown);
 
 // Compatibility mode has its own storage rules. It deliberately has no model,
 // confidence, evaluation or routing inputs. The older high-only switch stays narrow.

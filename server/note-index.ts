@@ -8,6 +8,7 @@ export class NoteIndex {
   private cache=new Map<string,CachedNote>();
   private ready=false;
   lastReadCount=0;
+  generation=0;
   constructor(db:DatabaseSync,vault:string) {
     this.db=db;this.vault=vault;
     db.exec(`CREATE TABLE IF NOT EXISTS note_index(path TEXT PRIMARY KEY, signature TEXT NOT NULL, payload TEXT NOT NULL);
@@ -52,7 +53,7 @@ export class NoteIndex {
     }catch(e){this.db.exec('ROLLBACK');this.cache=before;throw e;}
     const categories=new Map((this.db.prepare('SELECT * FROM note_categories').all() as {path:string;revision:string;category:MemoryCategory}[]).map(r=>[r.path,r]));
     for(const n of notes){const category=categories.get(n.path);if(!n.category&&category?.revision===n.revision)n.category=category.category;}
-    this.ready=true;return notes;
+    this.generation++;this.ready=true;return notes;
   }
   search(query:string,limit:number,category?:MemoryCategory,assessmentOnly=false):Note[] {
     const words=[...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu)||[])].slice(0,40);

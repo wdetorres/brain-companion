@@ -5,16 +5,28 @@ The portable workflows in `skills/` are:
 | Skill | Purpose |
 | --- | --- |
 | `brain-recall` | Retrieve prior context with sources; read-only by default. |
-| `brain-capture` | Verify evidence, obtain advisory feedback, and commit useful notes. |
-| `brain-review` | Resolve authorized pending work using current claims and revisions. |
+| `brain-capture` | Verify sources and submit approved contributions. |
+| `brain-review` | Inspect pending evidence and resolve authorized legacy work. |
 | `brain-maintain` | Read-only health checks or specifically authorized maintenance. |
 
 Copy the selected skill folders into your client's supported skill directory, retaining their `references/` and metadata. Clients supporting Claude-style plugins can use the `skills/` package and its `.claude-plugin/plugin.json`. Folder installation and plugin support vary by client; consult that client's documentation. Do not install both the focused skills and the legacy `brain-harness` unless you intentionally need the compatibility procedure.
 
 Connect the client separately to **your own** HTTPS `/mcp` endpoint and finish owner OAuth. These files contain no credentials, endpoint registration, hooks, or scheduler. Installing a skill grants neither access nor write permission. Do not use a marketplace connector configured for someone else's instance.
 
-Verify discovery of the four skills and read-only `brain_status`, policy inspection, bounded search, and note inspection. Then use an isolated synthetic vault to check capture, review, and retry behavior before enabling writes against real notes.
+## Verify before switching
 
-Your vault policy determines source access, privacy, allowed actions, and filing. Select any authorized local fallback before submission; never bypass a failed MCP permission, privacy, or revision check through local writes. Keep collector checkpoints and schedules in your private operating documentation. An installed file does not prove a running client reloaded it or a scheduled job executed.
+Version 0.4.0 supports both contracts. Installing the package leaves the assigned profile unchanged. Discover all four skills and actual authenticated tools, including in clients that support only tools. Read `brain://policy` where available and compare the server instructions, policy revision and schemas with the assigned profile.
 
-The [agent guide](agent-guide.md) provides the complete protocol and remains available through MCP when a client has no skill support.
+| Profile | Tools to verify | Filing owner |
+| --- | --- | --- |
+| V2 reader | `search`, `inspect` by `memoryId` | Service |
+| V2 writer | Reader tools plus `remember` with `text` and `source` | Service |
+| Legacy | `brain_status`, path inspection and the configured direct or Inbox-first workflow | Assigned legacy filer |
+
+Start read-only. In an isolated synthetic instance test an exact retry, pending Markdown, a denied source and cross-client recall. Verify existing legacy stages, assessment links and collector checkpoints before switching any writer. Keep private synthesis out of Jev on both profiles.
+
+Register each collector's authenticated client, policy revision, `workflowVersion` and `filingOwner`. Derive these from the configured profile and policy version. Keep a `deliveryReceipt` per source version outside the vault. The [checkpoint adapter](../server/collector.ts) expects the source integration to compare the live lane and marker atomically at both save and acknowledgement. No source queue is connected by installation.
+
+Keep existing legacy ownership until safety checks, recovery rehearsal and read-only verification pass. Switch one authorized writer at a time. Align owner policy, templates, stage contracts, installed skills and scheduler prompts together. Never run both filers over one record. Observe a complete unattended collection cycle before retiring the old procedure. Preserve pending markers on missing access or privacy refusals. Scheduled MCP-only jobs have no local fallback.
+
+See the [agent guide](agent-guide.md) for both protocols. Legacy clients can also read `brain://guide`.
