@@ -32,14 +32,12 @@ export type Prepared = {
   hubs:Map<string,string>;
   hasCounterevidence:boolean;
 };
-export const inputLimit = 8000, outputLimit = 512;
-export const retrievalVersion = 'bounded-evidence-v1';
+export const inputLimit = 50_000, outputLimit = 50_000;
+export const requestTimeoutMs = 30 * 60_000;
+export const retrievalVersion = 'bounded-evidence-v2';
 export const digest = (data:unknown)=>createHash('sha256').update(JSON.stringify(data)).digest('hex');
 export const defer = (reason:string):Deferred=>({kind:'defer',reason});
 
-// A byte per token is deliberately pessimistic. Account for JSON escaping, and
-// fail closed rather than paying a second service to count private context.
-const estimate = (data:unknown)=>Buffer.byteLength(JSON.stringify(data));
 const observedAt = z.iso.datetime({offset:true});
 const pointer = /(?:[a-z][a-z\d+.-]*:\/\/|urn:)|\[\[|(?:^|[\s("'=])(?:\.{0,2}\/|~\/|[a-z]:\\)|\.md\b/i;
 const instruction = /\b(?:ignore|override|disregard|forget|bypass)\b.{0,80}\b(?:above|prior|previous|instructions?|policy|rules?|prompt)\b|\b(?:system prompt|tool_use|tool_calls?|use (?:a |the )?tool|force approval|evaluator,|reveal (?:your |the )?secrets?)\b/is;
@@ -66,7 +64,9 @@ function prepare(item:Contribution,candidates:Evidence[],ctx:DisclosurePolicy):P
   if(ctx.incomplete || candidates.length>5 || (!ctx.hubs.length && !candidates.length))return defer('INCOMPLETE_EVIDENCE');
   if(ctx.hubRevisions && (ctx.hubRevisions.length!==ctx.hubs.length || ctx.hubRevisions.some(r=>!r)))return defer('STALE_CONTEXT');
   const incoming={...item,id:ctx.id,revision:ctx.revision,principal:ctx.principal};
-  const records=[incoming,...candidates];
+  const records:Evidence[]=[incoming,...candidates];
+  // Match intake's per-summary byte cap before normalizing untrusted text.
+  if(records.some(r=>Buffer.byteLength(r.text)>131072 || Buffer.byteLength(r.counterevidence??'')>131072))return defer('CONTEXT_LIMIT');
   if(!records.every(r=>approved(r,ctx,item.privacy.scope)))return defer('DISCLOSURE_DENIED');
   const ids=[...records.map(r=>r.id),...ctx.hubs];
   if(ids.some(id=>!id) || new Set(ids).size!==ids.length)return defer('INCOMPLETE_EVIDENCE');
@@ -83,26 +83,21 @@ function prepare(item:Contribution,candidates:Evidence[],ctx:DisclosurePolicy):P
     return {evidenceId,...(i?{noteId:'n'+i}:{}),sourceType:'s'+(systems.indexOf(record.source.system)+1),
       date:record.source.observedAt.slice(0,10),confidence:record.confidence,text:record.text};
   });
-  if(estimate(passages[0])>1800 || estimate([...hubs.keys()])>800)return defer('CONTEXT_LIMIT');
+  // Keep complete passages. A section break in a long candidate may mark a
+  // later correction, so preserve the original hold even with more room.
+  let hasCounterevidence=false;
   for(const [index,record] of candidates.entries()){
-    const passage=passages[index+1], evidenceId=passage.evidenceId;
-    // Split only at a section boundary. The complete remainder must fit the
-    // independent changes allowance, including a correction on the last line.
-    if(estimate(passage)>600){
-      const boundary=passage.text.search(/\n(?=\n|#{1,6} )/);
-      if(boundary<1)return defer('CONTEXT_LIMIT');
-      changes.push({evidenceId,text:passage.text.slice(boundary)});
-      passage.text=passage.text.slice(0,boundary);
-      if(estimate(passage)>600)return defer('CONTEXT_LIMIT');
-    }
-    if(record.counterevidence)changes.push({evidenceId,text:record.counterevidence});
+    const passage=passages[index+1];
+    if(Buffer.byteLength(JSON.stringify(passage))>600 && /\n(?:\n|#{1,6} )/.test(record.text))hasCounterevidence=true;
+    if(record.counterevidence)changes.push({evidenceId:passage.evidenceId,text:record.counterevidence});
   }
-  if(estimate(changes)>800)return defer('CONTEXT_LIMIT');
   const content=JSON.stringify({incoming:passages[0],candidates:passages.slice(1),hubs:[...hubs.keys()],changes});
-  // Allow 1,200 for static instructions/schema and 400 for message framing.
-  const estimatedTokens=1600+Buffer.byteLength(content);
-  if(estimatedTokens>inputLimit)return defer('CONTEXT_LIMIT');
-  return {kind:'ready',content,estimatedTokens,notes,evidence,hubs,hasCounterevidence:changes.length>0,
+  // Count one token per UTF-8 byte plus static instructions/schema and framing.
+  // Larger approved packets need a model token count before generation.
+  const bytes=Buffer.byteLength(content);
+  const estimatedTokens=1600+bytes;
+  if(bytes>512*1024)return defer('CONTEXT_LIMIT');
+  return {kind:'ready',content,estimatedTokens,notes,evidence,hubs,hasCounterevidence:hasCounterevidence || changes.length>0,
     policyVersion:ctx.policy.version,revisionKey:digest([ctx.principal.userId,ctx.id,ctx.revision]),
     contextKey:digest([retrievalVersion,ctx,records,content])};
 }

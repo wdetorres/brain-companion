@@ -1,3 +1,4 @@
+import {requestTimeoutMs} from './filing-context.ts';
 import {recordPressure} from './memory-metrics.ts';
 import {readOptional} from './promotion.ts';
 import {revision,safePath} from './vault.ts';
@@ -37,7 +38,7 @@ export class FilingWorker{
     return this.api.db.prepare(`UPDATE memory_entries SET lease=?,expires=?,attempts=attempts+1,filing='leased'
       WHERE id=? AND owner=? AND status='inbox' AND retry<=?
         AND (lease IS NULL OR expires<=?) AND filing NOT IN ('needs_owner','changed')
-        RETURNING *`).get(randomUUID(),Date.now()+5*minute,id,owner,now,Date.now()) as Lease|undefined;
+        RETURNING *`).get(randomUUID(),Date.now()+requestTimeoutMs+5*minute,id,owner,now,Date.now()) as Lease|undefined;
   }
   private pause(e:Lease,reason:string,retry:number,filing='retry'){
     this.api.db.prepare(`UPDATE memory_entries SET lease=NULL,expires=NULL,retry=?,reason=?,
@@ -82,10 +83,15 @@ export class FilingWorker{
       }
       const ctx=await api.store.exclusive(()=>contextFor(api,e,this.routes));
       if(ctx.kind==='defer')return pause(ctx.reason);
-      if(!api.active(ctx.p)||ctx.evidence.some(ev=>!api.active(ev.principal)))return pause('POLICY_WAIT');
+      const stillAuthorized=()=>api.active(ctx.p)&&ctx.evidence.every(ev=>api.active(ev.principal));
+      if(!stillAuthorized())return pause('POLICY_WAIT');
       const rec=recommendation(api,e,ctx);
       // A slow or unavailable model must never block intake, queries or Sync.
-      const result=rec.kind==='packet'?await this.claude.recommend(rec,signal):rec;
+      const recheck=()=>api.store.exclusive(async()=>{
+        const fresh=await contextFor(api,e,this.routes);
+        return fresh.kind==='context' && fresh.fingerprint===ctx.fingerprint && stillAuthorized();
+      });
+      const result=rec.kind==='packet'?await this.claude.recommend(rec,signal,recheck):rec;
       if(result.kind==='retry')return pause(result.reason,result.retryAt);
       if(result.kind==='defer')return pause(result.reason);
       if(signal?.aborted)return pause('CANCELLED');
@@ -111,13 +117,13 @@ export class FilingWorker{
     const {db,store}=this.api,day=mode+'-'+dayKey(date),token=randomUUID();
     const run=db.prepare(`INSERT INTO filing_runs(owner,day,token,expires) VALUES(?,?,?,?)
       ON CONFLICT(owner,day) DO UPDATE SET token=excluded.token,expires=excluded.expires
-      WHERE complete=0 AND expires<=? RETURNING processed`).get(owner,day,token,Date.now()+6*minute,Date.now());
+      WHERE complete=0 AND expires<=? RETURNING processed`).get(owner,day,token,Date.now()+requestTimeoutMs+6*minute,Date.now());
     if(!run)return summary;
     await store.exclusive(()=>store.index.refresh());
     const ids=this.nextIds(owner,date.getTime(),mode);
     for(let i=Number(run.processed);i<25&&ids.length;i++){
       if(signal?.aborted)return summary;
-      if(!db.prepare('UPDATE filing_runs SET expires=? WHERE token=? AND expires>?').run(Date.now()+6*minute,token,Date.now()).changes)return summary;
+      if(!db.prepare('UPDATE filing_runs SET expires=? WHERE token=? AND expires>?').run(Date.now()+requestTimeoutMs+6*minute,token,Date.now()).changes)return summary;
       const id=ids.shift()!;
       const e=mode==='shadow'?this.api.get(id) as Lease:this.claim(id,owner,date.getTime());if(!e)continue;
       const outcome=await this.process(e,day,date.getTime(),mode,signal);

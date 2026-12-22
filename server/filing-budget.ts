@@ -1,6 +1,6 @@
 import type {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
-import {defer,inputLimit,outputLimit,retrievalVersion,type Deferred} from './filing-context.ts';
+import {defer,inputLimit,outputLimit,requestTimeoutMs,retrievalVersion,type Deferred} from './filing-context.ts';
 
 export type Prices = {monthlyUsd?:number; inputUsdPerMillion?:number; outputUsdPerMillion?:number};
 export type Retry = {kind:'retry'; reason:string; retryAt:number};
@@ -73,7 +73,7 @@ export class FilingBudget {
     if(Number(totals?.calls)>=25)return {kind:'retry',reason:'DAILY_LIMIT',retryAt:Date.parse(day+'T00:00:00+08:00')+86400000};
     const row=db.prepare(`INSERT INTO claude_usage(day,revision_key,cache_key,model,policy,prompt,schema_version,retrieval,
       cost_micros,pause_reason,pause_until) VALUES(?,?,?,?,?,?,?,?,?,'PROVIDER_BUSY',?)`)
-      .run(day,req.revisionKey,req.cacheKey,req.model,req.policyVersion,req.promptVersion,req.schemaVersion,retrievalVersion,cost,now+35000);
+      .run(day,req.revisionKey,req.cacheKey,req.model,req.policyVersion,req.promptVersion,req.schemaVersion,retrievalVersion,cost,now+requestTimeoutMs+5000);
     return {kind:'reserved',id:Number(row.lastInsertRowid),attempt};
   }
 
@@ -86,12 +86,16 @@ export class FilingBudget {
         u?.cache_read_input_tokens??null,u?.cache_creation_input_tokens??null,decision??null,id);
   }
 
-  fail(id:number,result:Deferred|Retry,now:number) {
+  fail(id:number,result:Deferred|Retry,now:number,stage:'count'|'generation') {
     let until:number|null=null;
     if(result.reason==='PROVIDER_SPEND_LIMIT'){
       const [year,month]=daily.format(now).split('-').map(Number);
       until=Date.UTC(year,month,1)-8*3600000;
     }else if(result.kind==='retry' && result.reason==='RATE_LIMIT')until=result.retryAt;
-    this.db.prepare('UPDATE claude_usage SET pause_reason=?,pause_until=? WHERE id=?').run(result.reason,until,id);
+    // Token counting is free. Retain the attempt and any rate-limit backoff,
+    // but only an attempted generation can have ambiguous billable usage.
+    this.db.prepare(`UPDATE claude_usage SET pause_reason=?,pause_until=?,
+        cost_micros=CASE WHEN ?='count' THEN 0 ELSE cost_micros END WHERE id=?`)
+      .run(result.reason,until,stage,id);
   }
 }

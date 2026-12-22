@@ -10,7 +10,7 @@ import {FilingWorker,dayKey} from '../server/filing-worker.ts';
 import {renderPlan,type Lease} from '../server/filing-commit.ts';
 import {providerSettings,startMemoryRuntime} from '../server/memory-runtime.ts';
 import {createMemoryMcp} from '../server/mcp.ts';
-import type {DecisionResult} from '../server/claude-filing.ts';
+import {ClaudeFiling,type DecisionResult} from '../server/claude-filing.ts';
 const p={clientId:'demo',userId:'owner'};
 const policy=intakePolicySchema.parse({version:'v2',ownerId:p.userId,grants:[{clientId:'demo',profile:'v2',
   sources:['urn:issuer:'],scopes:['career'],content:'approved_synthesis',actions:['read','inbox','file','claude']}]});
@@ -245,5 +245,34 @@ test('an outstanding OIDC exchange cannot block Inbox saves or startup', {timeou
   }finally{
     release(new Response(null,{status:401}));
     await stop();
+  }
+});
+
+test('large Inbox items wait for the daily worker and survive over-limit counts or intervening edits',async t=>{
+  for(const edit of [true,false]){
+    const f=await fixture(t,true);
+    let counts=0,calls=0;
+    const text='Verified progress. '.repeat(3100)+'Last line of evidence.';
+    const claude=new ClaudeFiling(f.api.db,{model:'claude-sonnet-5-6',monthlyUsd:1,inputUsdPerMillion:2,outputUsdPerMillion:10,
+      client:{messages:{
+        countTokens:async()=>{
+          counts++;
+          if(edit)await f.write(hub,f.body+'\nUpdated during count');
+          return {input_tokens:edit?50_000:50_001};
+        },
+        stream:()=>{calls++;throw Error('unexpected generation');}
+      }}});
+    const worker=new FilingWorker(f.api,[{...route,strategy:'claude'}],claude);
+    const receipt=await f.api.remember(p,{...f.c,text});
+    assert.equal(receipt.status,'inbox');
+    assert.equal(counts,0);
+    const before=await f.read(receipt.path!);
+    assert.ok(before.includes(text));
+    assert.equal((await worker.runDue(p.userId,day,'apply')).deferred,1);
+    assert.equal(counts,1);
+    assert.equal(calls,0);
+    assert.equal(f.api.get(receipt.memoryId)?.status,'inbox');
+    assert.equal(await f.read(receipt.path!),before);
+    assert.equal(f.api.db.prepare('SELECT cost_micros FROM claude_usage').get()?.cost_micros,0);
   }
 });
