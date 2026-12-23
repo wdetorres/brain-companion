@@ -30,7 +30,7 @@ async function invoke(schema:z.ZodType,call:()=>unknown){
     return {structuredContent:value,content:[{type:'text' as const,text:JSON.stringify(value)}]};
   }catch(e){
     const code=e instanceof RetentionDenied?e.code:e instanceof Error&&['KEY_REUSED','NOT_FOUND','CURSOR_STALE'].includes(e.message)?e.message:'UNCONFIRMED';
-    const next=code==='RETENTION_DENIED'?'Keep evidence at origin. Do not relabel.':code==='CURSOR_STALE'?'Restart search.':code==='KEY_REUSED'?'Inspect the previous operation.':code==='NOT_FOUND'?'Check the reference and authorization.':'Retry the same request and key.';
+    const next=code==='RETENTION_DENIED'?'Keep evidence at origin. Do not relabel.'+(e instanceof RetentionDenied&&e.reason?' '+e.reason:''):code==='CURSOR_STALE'?'Restart search.':code==='KEY_REUSED'?'Inspect the previous operation.':code==='NOT_FOUND'?'Check the reference and authorization.':'Retry the same request and key.';
     return {isError:true,content:[{type:'text' as const,text:JSON.stringify({code,next})}]};
   }
 }
