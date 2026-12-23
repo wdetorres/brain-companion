@@ -181,7 +181,7 @@ test('pinned migrations preserve code literals and hold ambiguous Inbox links',a
 });
 function bare(id:string,sources:{uri:string,observedAt:string,title:string,excerpt?:string}[],body='Example evidence '+id){
   const markdown=header+'type: fact\nstatus: inbox\nconfidence: verified\n---\n# Record '+id+'\n'+body+'\n';
-  return {path:'00 Inbox/'+id+'.md',markdown,sources,expectedRevision:null,idempotencyKey:'bare-'+id,filingIntent:'auto' as const};
+  return {path:'00 Inbox/'+id+'.md',markdown,sources,expectedRevision:null,idempotencyKey:'bare-capture-'+id,filingIntent:'auto' as const};
 }
 test('a capture without frontmatter sources files with its receipt sources recorded on the filed note',async t=>{
   const {store,save,worker}=await setup(t);
