@@ -7,13 +7,28 @@ export type Admission = { allowed:true; zone:'private'|'restricted' } | { allowe
 
 export class RetentionDenied extends Error {
   readonly code = 'RETENTION_DENIED';
-  constructor(){super('RETENTION_DENIED: Outside the authorized storage privacy scope. Keep the source at origin.');}
+  // reason names the failed check and where it failed. It never repeats the
+  // blocked value itself, so it is safe to return to the calling agent.
+  readonly reason?:string;
+  constructor(reason?:string){super('RETENTION_DENIED: Outside the authorized storage privacy scope. Keep the source at origin.'+(reason?' Reason: '+reason:''));this.reason=reason;}
 }
 
 // Content classification is a responsibility of the approved source lane. Reject
 // common accidental disclosures in addition to the mandatory boundary labels.
+const prohibitedKinds:[string,RegExp][]=[
+  ['a private key',/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/i],
+  ['a bearer token',/\bBearer\s+[a-z\d._~+/-]{12,}/i],
+  ['an API key or access token',/\b(?:sk-(?:ant-)?|gh[pousr]_|github_pat_)[a-z\d_-]{16,}/i],
+  ['a password or secret',/\b(?:api[_ -]?key|password|client[_ -]?secret|access[_ -]?token)\s*[:=]\s*\S+/i],
+  ['an email address',/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i],
+  ['an ID-like number',/\b\d{3}-\d{2}-\d{4}\b/i],
+];
+// Names the kind of blocked material without returning the matched text.
+export function prohibitedKind(value:string):string|undefined {
+  return prohibitedKinds.find(([,pattern])=>pattern.test(value))?.[0];
+}
 export function hasProhibitedMaterial(value:string):boolean {
-  return /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\bBearer\s+[a-z\d._~+/-]{12,}|\b(?:sk-(?:ant-)?|gh[pousr]_|github_pat_)[a-z\d_-]{16,}|\b(?:api[_ -]?key|password|client[_ -]?secret|access[_ -]?token)\s*[:=]\s*\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\b\d{3}-\d{2}-\d{4}\b/i.test(value);
+  return prohibitedKind(value)!==undefined;
 }
 
 // Only whole source namespaces can be configured. Check the original URI as

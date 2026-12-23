@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { canFile, canRead, canSendToJev, canStoreInbox, hasProhibitedMaterial, intakePolicySchema, isManagedMemory, managedNote, legacyCanStore, RetentionDenied, safeSource, type IntakePolicy, type Labels, type Principal } from './policy.ts';
+import { canFile, canRead, canSendToJev, canStoreInbox, hasProhibitedMaterial, prohibitedKind, intakePolicySchema, isManagedMemory, managedNote, legacyCanStore, RetentionDenied, safeSource, type IntakePolicy, type Labels, type Principal } from './policy.ts';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { mkdir, readFile, rename, open, unlink, stat, link } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -94,9 +94,41 @@ export class BrainStore {
     this.assertOperation(op,this.principal);
   }
   private assertStorage(note:Note,sources:Source[],principal:Principal|undefined,file=false){
-    if(!sources.length || sources.some(s=>!safeSource(s.uri)||hasProhibitedMaterial(s.title)||hasProhibitedMaterial(s.excerpt??'')) ||
-      hasProhibitedMaterial(note.markdown) || hasProhibitedMaterial(note.path) || !this.permitted(note,sources,principal,'inbox') ||
-      (file && !this.permitted(note,sources,principal,'file')))throw new RetentionDenied();
+    const reason=this.storageProblem(note,sources,principal,file);
+    if(reason)throw new RetentionDenied(reason);
+  }
+  // Same checks as before, in the same order, but the first failing one is
+  // named so the calling agent can correct the note. Blocked values are never
+  // repeated; only their kind and location are.
+  private storageProblem(note:Note,sources:Source[],principal:Principal|undefined,file:boolean):string|undefined{
+    if(!sources.length)return 'No sources were given.';
+    for(const [i,s] of sources.entries()){
+      const where=`Source ${i+1}`;
+      if(!safeSource(s.uri)){
+        let decoded=s.uri;try{decoded=decodeURIComponent(s.uri);}catch{}
+        const kind=prohibitedKind(decoded);
+        if(kind==='an email address')return `${where} link contains an email address. Link without it, for example a Gmail link of the form https://mail.google.com/mail/u/0/#all/<id> instead of ?authuser=<email>, and use the same link in the front matter sources.`;
+        return kind?`${where} link contains ${kind}. Remove it from the link.`:`${where} link is not an allowed source link (use https, obsidian or urn, with no credentials, tokens or path tricks).`;
+      }
+      const titleKind=prohibitedKind(s.title);
+      if(titleKind)return `${where} title contains ${titleKind}.`;
+      const excerptKind=prohibitedKind(s.excerpt??'');
+      if(excerptKind)return `${where} excerpt contains ${excerptKind}.`;
+    }
+    const textKind=prohibitedKind(note.markdown);
+    if(textKind)return `The note text or front matter contains ${textKind}${textKind==='an email address'?' (check the source links in the front matter too)':''}.`;
+    const pathKind=prohibitedKind(note.path);
+    if(pathKind)return `The note path contains ${pathKind}.`;
+    if(!this.permitted(note,sources,principal,'inbox'))return this.labelProblem(note);
+    if(file&&!this.permitted(note,sources,principal,'file'))return 'These privacy labels are not allowed for filing outside the inbox.';
+  }
+  private labelProblem(note:Note):string{
+    const labels=note.privacy;
+    if(managedNote(note))return 'Managed memory notes cannot be written with this tool.';
+    if(!labels||note.invalidPrivacy)return 'The front matter privacy fields or its sources list are invalid.';
+    if(labels.containsClientData!==false)return 'contains_client_data must be false.';
+    const shown=(v:string)=>/^[a-z][a-z0-9_-]{0,63}$/.test(v)?`"${v}"`:'(unrecognised)';
+    return `These privacy labels are not allowed for storage: scope ${shown(labels.scope)}, sensitivity ${shown(labels.sensitivity)}, portability ${shown(labels.portability)}. Check brain_status.privateScopes.`;
   }
   private assertCandidate(input:RememberInput,file=false){
     const proposed=parseNote(input.path,input.markdown,'');
