@@ -5,7 +5,8 @@ import {hasProhibitedMaterial,prohibitedKind,safeSource} from '../server/policy.
 // Synthetic values only. Personal details are allowed; security material is not.
 test('personal details are allowed',()=>{
   for(const value of ['Reply to someone@example.com','Call 0917-123-4567','Lives at 12 Sample St, Taguig','Diagnosed with asthma in 2020',
-    'Salary is 90,000 PHP a month','Flight PR 595 lands 2027-01-06 at 1:25am','Order 1234567890123 shipped','Thread id 18793483997130063'])
+    'Salary is 90,000 PHP a month','Flight PR 595 lands 2027-01-06 at 1:25am','Order 1234567890123 shipped','Thread id 18793483997130063',
+    'Passport: renew before the next trip','National ID: pending renewal','TIN: not yet issued','Call 0917 123 4567 or 02 8123 4567','Flight PR 595 seat 12A, gate GA12 3456 ROOM'])
     assert.equal(prohibitedKind(value),undefined,value);
   assert.ok(safeSource('https://mail.google.com/mail/?authuser=someone@example.com#all/thread-f:1879348399713006305|msg-f:1879455233782742238'));
 });
@@ -23,6 +24,12 @@ test('security material is still blocked',()=>{
     ['CVV: 123',/password, code or other secret/],
     ['Card 4111 1111 1111 1111',/card number/],
     ['4111111111111111',/card number/],
+    ['Card 4111 1111 1111 1111 01/27',/card number/],
+    ['4111111111111111 01/27',/card number/],
+    ['Ref 12 4111 1111 1111 1111',/card number/],
+    ['TIN: 123456789',/government ID/],
+    ['IBAN: GB82 WEST 1234 5698 7654 32',/account number/],
+    ['GB82WEST12345698765432',/account number/],
     ['Account number: 1234567890',/account number/],
     ['TIN: 123-456-789-000',/government ID/],
     ['123-45-6789',/government ID/],

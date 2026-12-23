@@ -21,17 +21,42 @@ export class RetentionDenied extends Error {
 // allowed. Client data is still governed by the contains_client_data label.
 const secretLabel=String.raw`api[_ -]?key|password|passwd|passcode|pass[_ -]?phrase|client[_ -]?secret|secret[_ -]?key|access[_ -]?token|refresh[_ -]?token|auth[_ -]?token|session[_ -]?token|pin(?:[_ -]?code)?|otp|one[_ -]?time[_ -]?(?:code|password|pin)|verification[_ -]?code|security[_ -]?code|(?:2fa|mfa|totp)[_ -]?(?:code|secret)?|backup[_ -]?codes?|recovery[_ -]?(?:codes?|phrase|key)|seed[_ -]?phrase|mnemonic|cvv|cvc`;
 const idLabel=String.raw`ssn|social[_ -]?security(?:[_ -]?number)?|tin|tax[_ -]?(?:id|identification)(?:[_ -]?number)?|passport(?:[_ -]?(?:number|no))?|driver'?s?[_ -]?licen[cs]e(?:[_ -]?(?:number|no))?|national[_ -]?id|philsys|psn|umid|sss[_ -]?(?:number|no)|crn`;
-const accountLabel=String.raw`(?:bank[_ -]?)?account[_ -]?(?:number|no)|acct[_ -]?(?:number|no)|routing[_ -]?(?:number|no)|iban|card[_ -]?(?:number|no)`;
+const accountLabel=String.raw`(?:bank[_ -]?)?account[_ -]?(?:number|no)|acct[_ -]?(?:number|no)|routing[_ -]?(?:number|no)|card[_ -]?(?:number|no)`;
+function luhn(digits:string):boolean {
+  if(digits.length<13||digits.length>19||/^(\d)\1+$/.test(digits))return false;
+  let sum=0;
+  for(let i=0;i<digits.length;i++){let d=+digits[digits.length-1-i];if(i%2){d*=2;if(d>9)d-=9;}sum+=d;}
+  return sum%10===0;
+}
 function luhnCard(value:string):boolean {
   // Standalone numbers only: digits inside links, ids or words (thread-f:123...)
   // are not card numbers. Unseparated runs must be 15 or 16 digits long.
-  for(const m of value.matchAll(/(?<![\w:/=#.?&+-])\d(?:[ -]?\d){12,18}(?![\w-])/g)){
-    const digits=m[0].replace(/\D/g,'');
-    if(digits.length<13||digits.length>19||/^(\d)\1+$/.test(digits))continue;
-    if(digits.length===m[0].length&&digits.length!==15&&digits.length!==16)continue;
-    let sum=0;
-    for(let i=0;i<digits.length;i++){let d=+digits[digits.length-1-i];if(i%2){d*=2;if(d>9)d-=9;}sum+=d;}
-    if(sum%10===0)return true;
+  for(const m of value.matchAll(/(?<![\w:/=#.?&+-])\d+(?:[ -]\d+)*(?![\w-])/g)){
+    const groups=m[0].split(/[ -]/);
+    if(groups.length===1){if((groups[0].length===15||groups[0].length===16)&&luhn(groups[0]))return true;continue;}
+    // Try every run of whole groups, so a card followed by its expiry month
+    // (4111 1111 1111 1111 01) or preceded by another number is still found.
+    for(let a=0;a<groups.length;a++){
+      let digits='';
+      for(let b=a;b<groups.length;b++){
+        digits+=groups[b];
+        if(digits.length>19)break;
+        if((b>a||digits.length===15||digits.length===16)&&luhn(digits))return true;
+      }
+    }
+  }
+  return false;
+}
+// IBANs carry letters after the check digits, so they get their own check:
+// country code, two check digits, then the account part, validated by mod 97.
+function iban(value:string):boolean {
+  for(const m of value.matchAll(/\b[A-Z]{2}\d{2}(?: ?[A-Z\d]){11,30}\b/gi)){
+    const compact=m[0].replace(/ /g,'').toUpperCase();
+    if(compact.length<15||compact.length>34)continue;
+    const moved=compact.slice(4)+compact.slice(0,4);
+    let rest=0;
+    for(const ch of moved){const n=/\d/.test(ch)?ch:String(ch.charCodeAt(0)-55);for(const d of n)rest=(rest*10+ +d)%97;}
+    if(rest===1)return true;
   }
   return false;
 }
@@ -41,9 +66,9 @@ const prohibitedKinds:[string,(value:string)=>boolean][]=[
   ['an API key or access token',v=>/\b(?:sk-(?:ant-)?|gh[pousr]_|github_pat_)[a-z\d_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[a-z\d-]{10,}|\bAIza[\w-]{35}/i.test(v)],
   ['a password, code or other secret',v=>new RegExp(String.raw`\b(?:${secretLabel})\s*[:=]\s*\S+`,'i').test(v)],
   ['a card number',luhnCard],
-  ['a bank or card account number',v=>new RegExp(String.raw`\b(?:${accountLabel})\s*[:=#]\s*[a-z]{0,4}[\d][\d -]{4,}`,'i').test(v)],
+  ['a bank or card account number',v=>iban(v)||new RegExp(String.raw`\b(?:${accountLabel})\s*[:=#]\s*[a-z]{0,4}[\d][\d -]{4,}`,'i').test(v)],
   ['a government ID number',v=>/\b\d{3}-\d{2}-\d{4}\b|\b\d{3}-\d{3}-\d{3}(?:-\d{3,5})?\b/.test(v)
-    ||new RegExp(String.raw`\b(?:${idLabel})\s*[:=#]\s*[a-z\d][a-z\d -]{4,}`,'i').test(v)],
+    ||new RegExp(String.raw`\b(?:${idLabel})\s*[:=#]\s*[a-z]{0,3}\d(?:[ -]?\d){3,}[a-z]{0,2}\b`,'i').test(v)],
 ];
 // Names the kind of blocked material without returning the matched text.
 export function prohibitedKind(value:string):string|undefined {
