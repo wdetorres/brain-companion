@@ -73,9 +73,22 @@ export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,
       inputUsdPerMillion:settings.inputUsdPerMillion,outputUsdPerMillion:settings.outputUsdPerMillion}:{})}));
   const startupSync=store.lastSync;
   let recovering:Promise<void>|undefined,filing:Promise<void>|undefined,local:Promise<void>|undefined;
+  const syncReady=()=>env.SYNC_ENABLED!=='true'||(store.lastSync!==startupSync&&store.syncStatus==='Last sync succeeded');
+  if(inbox){
+    const filer=inbox;
+    store.fileNow=async(p:Principal)=>{
+      if(p.userId!==owner)throw Error('Only the Brain owner can start filing');
+      if(!syncReady())throw Error('Vault sync is not ready yet. Try again in a minute.');
+      while(local)await local;
+      const run=filer.runNow(new Date(),controller.signal);
+      local=run.then(summary=>{console.info(JSON.stringify({event:'brain_inbox_manual_run',...summary}));},
+        ()=>console.warn('Inbox filing interrupted')).finally(()=>{local=undefined;});
+      return run;
+    };
+  }
   function tick(){
     recovering??=api.recover().catch(()=>console.warn('Memory projection pending')).finally(()=>{recovering=undefined;});
-    if(env.SYNC_ENABLED==='true'&&(store.lastSync===startupSync||store.syncStatus!=='Last sync succeeded'))return;
+    if(!syncReady())return;
     if(inbox&&!local){
       local=inbox.runDue(new Date(),controller.signal)
         .then(summary=>{if(summary.processed)console.info(JSON.stringify({event:'brain_inbox_run',...summary}));})

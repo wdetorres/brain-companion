@@ -202,33 +202,46 @@ export class InboxFiling {
       return finish(moved?{status:'link_pending',reason,path:moved.path,revision:moved.revision,operationId:moved.id}:{status:'held',reason});
     }
   }
-  async runDue(now:Date,signal?:AbortSignal){
-    const day=dayKey(now),{store}=this,summary={processed:0,filed:0,held:0,link_pending:0};
-    const done=()=>store.db.prepare("SELECT value FROM metadata WHERE key='inbox-day'").get()?.value===day;
+  // Owner-requested passes reuse the nightly checks without touching the
+  // nightly day marker. Each note is tried once per manual day, so repeated
+  // calls work through the queue in batches of 25.
+  private readonly tried=new Map<string,Set<string>>();
+  async runDue(now:Date,signal?:AbortSignal){return this.run(now,false,signal);}
+  async runNow(now:Date,signal?:AbortSignal){return this.run(now,true,signal);}
+  private async run(now:Date,manual:boolean,signal?:AbortSignal){
+    const day=dayKey(now),{store}=this,summary={processed:0,filed:0,held:0,link_pending:0,remaining:0};
+    const done=()=>!manual&&store.db.prepare("SELECT value FROM metadata WHERE key='inbox-day'").get()?.value===day;
     if(done())return summary;
+    if(manual)for(const key of this.tried.keys())if(key!==day)this.tried.delete(key);
+    const tried=manual?this.tried.get(day)??new Set<string>():new Set<string>();
+    if(manual)this.tried.set(day,tried);
     // Limit work and release the writer between items. Recovered plans take
     // precedence within each day after unseen creates. Rotate older holds.
-    const rows=await store.exclusive(async()=>{
-      await store.index.refresh();
-      return store.db.prepare(`SELECT w.id,f.plan FROM work w LEFT JOIN inbox_filing f ON f.job=w.id
+    const candidates=`FROM work w LEFT JOIN inbox_filing f ON f.job=w.id
         WHERE (w.status='open' AND json_extract(w.payload,'$.kind')='inbox' OR f.plan IS NOT NULL)
-        AND (f.day IS NULL OR f.day<>? OR f.plan IS NOT NULL)
+        AND (${manual?'w.id NOT IN (SELECT value FROM json_each(?))':'(f.day IS NULL OR f.day<>? OR f.plan IS NOT NULL)'})
         AND NOT EXISTS (SELECT 1 FROM intake_origins i JOIN operations o ON o.id=i.id
           WHERE i.path=json_extract(w.payload,'$.path') AND i.revision=json_extract(w.payload,'$.revision')
-          AND json_extract(o.payload,'$.engineSourceId') IS NOT NULL)
+          AND json_extract(o.payload,'$.engineSourceId') IS NOT NULL)`;
+    const exclude=()=>manual?JSON.stringify([...tried]):day;
+    const rows=await store.exclusive(async()=>{
+      await store.index.refresh();
+      return store.db.prepare(`SELECT w.id,f.plan ${candidates}
         ORDER BY f.day,f.plan IS NULL,
           COALESCE((SELECT CAST(a.key AS INTEGER) FROM json_each(?) a
             WHERE json_extract(a.value,'$.revision')=json_extract(w.payload,'$.revision')),101),
-          w.created,w.rowid LIMIT 25`).all(day,JSON.stringify(this.settings.approved));
+          w.created,w.rowid LIMIT 25`).all(exclude(),JSON.stringify(this.settings.approved));
     });
     for(const row of rows){
       if(signal?.aborted||done())return summary;
+      tried.add(String(row.id));
       const job=store.work.get(String(row.id));
       if(!job)continue;
       const state=await store.fileOne(a=>this.process(a,job,day,row.plan?JSON.parse(String(row.plan)):undefined,signal));
       summary.processed++;summary[state]++;
     }
-    if(!signal?.aborted)store.db.prepare("INSERT OR REPLACE INTO metadata VALUES('inbox-day',?)").run(day);
+    if(manual)summary.remaining=Number(store.db.prepare(`SELECT COUNT(*) AS n ${candidates}`).get(exclude())?.n??0);
+    else if(!signal?.aborted)store.db.prepare("INSERT OR REPLACE INTO metadata VALUES('inbox-day',?)").run(day);
     return summary;
   }
 }
