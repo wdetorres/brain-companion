@@ -60,16 +60,17 @@ function iban(value:string):boolean {
   for(const m of value.matchAll(/\b[A-Z]{2}\d{2}(?:[A-Z\d]{11,30}|(?: [A-Z\d]{4}){2,7}(?: [A-Z\d]{1,4})?)\b/g))
     if(mod97(m[0].replace(/ /g,'')))return true;
   // Labelled: any case, and trailing words may follow, so every length is tried.
-  for(const m of value.matchAll(/\biban\b\s*(?:(?:number|no)\.?\s*)?[:=#]?\s*([a-z]{2}\d{2}[a-z\d ]{11,60})/gi)){
-    const compact=m[1].replace(/ /g,'').toUpperCase();
+  for(const m of value.matchAll(/\biban\b\s*(?:(?:number|no)\.?\s*)?[:=#]?\s*([a-z]{2}[ \t-]*\d{2}[a-z\d \t-]{11,80})/gi)){
+    const compact=m[1].replace(/[ \t-]/g,'').toUpperCase();
     for(let n=15;n<=Math.min(34,compact.length);n++)if(mod97(compact.slice(0,n)))return true;
   }
   return false;
 }
 // A labelled ID counts only when the value after the label looks like an ID:
-// one token (spaces only between digit groups) with at least four digits.
+// one token (spaces only between digit groups, any number of them) with at
+// least four digits.
 function labelledId(value:string):boolean {
-  for(const m of value.matchAll(new RegExp(String.raw`\b(?:${idLabel})\s*[:=#]\s*([a-z\d](?:[a-z\d-]|\s(?=\d))*)`,'gi'))){
+  for(const m of value.matchAll(new RegExp(String.raw`\b(?:${idLabel})\s*[:=#]\s*([a-z\d](?:[a-z\d-]|[ \t]+(?=\d))*)`,'gi'))){
     const token=m[1];
     if(token.length>=5&&(token.match(/\d/g)?.length??0)>=4)return true;
   }
