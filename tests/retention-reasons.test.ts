@@ -24,17 +24,21 @@ const as=<T>(store:BrainStore,fn:()=>T)=>store.asPrincipal(owner,fn);
 const withEmail='https://mail.google.com/mail/?authuser=someone@example.com#all/thread-f:123|msg-f:456';
 const withoutEmail='https://mail.google.com/mail/u/0/#all/thread-f:123|msg-f:456';
 
-test('an email address in a source link is still refused, and the refusal says why without repeating it',async t=>{
+test('a Gmail link with the mailbox email address now saves',async t=>{
   const store=await fixture(t);
-  await assert.rejects(as(store,()=>store.remember(note(withEmail),'Agent')),(e:unknown)=>{
+  assert.equal((await as(store,()=>store.remember(note(withEmail),'Agent'))).status,'applied');
+});
+test('a password in the note is still refused, and the refusal says why without repeating it',async t=>{
+  const store=await fixture(t);
+  const input=note(withoutEmail);
+  await assert.rejects(as(store,()=>store.remember({...input,markdown:input.markdown+'\nWifi password: syntheticsecret99'},'Agent')),(e:unknown)=>{
     assert.ok(e instanceof RetentionDenied);assert.equal(e.code,'RETENTION_DENIED');
-    assert.match(e.message,/^RETENTION_DENIED: /);
-    assert.match(e.message,/Source 1 link contains an email address/);
-    assert.doesNotMatch(e.message,/someone@example\.com/);
+    assert.match(e.message,/The note text or front matter contains a password, code or other secret/);
+    assert.doesNotMatch(e.message,/syntheticsecret99/);
     return true;
   });
 });
-test('the same private finance note saves once the link has no email address',async t=>{
+test('a private finance note with a plain Gmail link saves',async t=>{
   const store=await fixture(t);
   assert.equal((await as(store,()=>store.remember(note(withoutEmail),'Agent'))).status,'applied');
 });
