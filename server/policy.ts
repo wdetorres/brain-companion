@@ -49,14 +49,29 @@ function luhnCard(value:string):boolean {
 }
 // IBANs carry letters after the check digits, so they get their own check:
 // country code, two check digits, then the account part, validated by mod 97.
+function mod97(compact:string):boolean {
+  if(compact.length<15||compact.length>34)return false;
+  let rest=0;
+  for(const ch of compact.slice(4)+compact.slice(0,4)){const n=/\d/.test(ch)?ch:String(ch.charCodeAt(0)-55);for(const d of n)rest=(rest*10+ +d)%97;}
+  return rest===1;
+}
 function iban(value:string):boolean {
-  for(const m of value.matchAll(/\b[A-Z]{2}\d{2}(?: ?[A-Z\d]){11,30}\b/gi)){
-    const compact=m[0].replace(/ /g,'').toUpperCase();
-    if(compact.length<15||compact.length>34)continue;
-    const moved=compact.slice(4)+compact.slice(0,4);
-    let rest=0;
-    for(const ch of moved){const n=/\d/.test(ch)?ch:String(ch.charCodeAt(0)-55);for(const d of n)rest=(rest*10+ +d)%97;}
-    if(rest===1)return true;
+  // Unlabelled: an upper-case IBAN, compact or in groups of four, checked whole.
+  for(const m of value.matchAll(/\b[A-Z]{2}\d{2}(?:[A-Z\d]{11,30}|(?: [A-Z\d]{4}){2,7}(?: [A-Z\d]{1,4})?)\b/g))
+    if(mod97(m[0].replace(/ /g,'')))return true;
+  // Labelled: any case, and trailing words may follow, so every length is tried.
+  for(const m of value.matchAll(/\biban\b\s*(?:(?:number|no)\.?\s*)?[:=#]?\s*([a-z]{2}\d{2}[a-z\d ]{11,60})/gi)){
+    const compact=m[1].replace(/ /g,'').toUpperCase();
+    for(let n=15;n<=Math.min(34,compact.length);n++)if(mod97(compact.slice(0,n)))return true;
+  }
+  return false;
+}
+// A labelled ID counts only when the value after the label looks like an ID:
+// one token (spaces only between digit groups) with at least four digits.
+function labelledId(value:string):boolean {
+  for(const m of value.matchAll(new RegExp(String.raw`\b(?:${idLabel})\s*[:=#]\s*([a-z\d](?:[a-z\d-]|\s(?=\d))*)`,'gi'))){
+    const token=m[1];
+    if(token.length>=5&&(token.match(/\d/g)?.length??0)>=4)return true;
   }
   return false;
 }
@@ -68,7 +83,7 @@ const prohibitedKinds:[string,(value:string)=>boolean][]=[
   ['a card number',luhnCard],
   ['a bank or card account number',v=>iban(v)||new RegExp(String.raw`\b(?:${accountLabel})\s*[:=#]\s*[a-z]{0,4}[\d][\d -]{4,}`,'i').test(v)],
   ['a government ID number',v=>/\b\d{3}-\d{2}-\d{4}\b|\b\d{3}-\d{3}-\d{3}(?:-\d{3,5})?\b/.test(v)
-    ||new RegExp(String.raw`\b(?:${idLabel})\s*[:=#]\s*[a-z]{0,3}\d(?:[ -]?\d){3,}[a-z]{0,2}\b`,'i').test(v)],
+    ||labelledId(v)],
 ];
 // Names the kind of blocked material without returning the matched text.
 export function prohibitedKind(value:string):string|undefined {
