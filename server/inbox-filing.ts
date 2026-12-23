@@ -1,9 +1,9 @@
 import {posix} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {parse} from 'yaml';
+import {parse,stringify} from 'yaml';
 import {z} from 'zod';
 import {connectionMarkdown,createNoteResolver} from '../src/links.ts';
-import type {FilingResult,Note,Operation,WorkItem} from '../src/shared.ts';
+import type {FilingResult,Note,Operation,Source,WorkItem} from '../src/shared.ts';
 import {dayKey} from './filing-worker.ts';
 import {routesSchema} from './filing-rules.ts';
 import {hasProhibitedMaterial,managedNote,type Principal} from './policy.ts';
@@ -29,8 +29,32 @@ function boundary(note:Note,scope:string,sensitivity:string){
   return p?.scope===scope&&p.sensitivity===sensitivity&&p.portability==='private'&&p.containsClientData===false
     &&!note.invalidPrivacy&&!managedNote(note)&&!hasProhibitedMaterial(note.markdown);
 }
-function prepared(source:Note,notes:Note[],hub:string,day:string,pinned:boolean){
-  const header=source.markdown.slice(0,-source.body.length);
+// A capture whose frontmatter omits `sources` is checked against the
+// authenticated create receipt instead. The filed copy then records those
+// receipt sources in its frontmatter so provenance travels with the note.
+function sourcesMatch(note:Note,receipt:Source[],declared:boolean){
+  if(!declared)return receipt.length>0;
+  return note.sources.length===receipt.length&&receipt.every((s,i)=>
+    s.uri===note.sources[i].uri&&s.title===note.sources[i].title&&s.observedAt===note.sources[i].observedAt);
+}
+// Two notes about different events often cite the same channel or inbox
+// link. Only a note that already holds every source of this capture,
+// observed at the same time, counts as a likely duplicate.
+function sameSources(existing:Source[],receipt:Source[]){
+  return receipt.length>0&&receipt.every(t=>existing.some(s=>s.uri===t.uri&&s.observedAt===t.observedAt));
+}
+function declaresSources(markdown:string){
+  const fm=markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if(!fm)return false;
+  const meta=parse(fm[1],{maxAliasCount:0});
+  return !!meta&&typeof meta==='object'&&!Array.isArray(meta)&&'sources' in meta;
+}
+function withSources(header:string,sources:Source[]){
+  const list=sources.map(s=>({uri:s.uri,title:s.title,observedAt:s.observedAt,...(s.excerpt?{excerpt:s.excerpt}:{})}));
+  return header.replace(/(\r?\n)---(\r?\n)?$/,(_m,nl:string,end:string|undefined)=>nl+stringify({sources:list},{lineWidth:0})+'---'+(end??''));
+}
+function prepared(source:Note,notes:Note[],hub:string,day:string,pinned:boolean,receipt:Source[]=[]){
+  let header=source.markdown.slice(0,-source.body.length);
   const fields=parse(header.split(/\r?\n/).slice(1,-2).join('\n'),{maxAliasCount:0});
   requireCheck(fields?.status==='inbox'&&/^status: inbox\r?$/m.test(header)&&!fields.reviewed&&
     (fields.confidence==='verified'||(pinned&&fields.confidence==='reported'))&&
@@ -48,6 +72,7 @@ function prepared(source:Note,notes:Note[],hub:string,day:string,pinned:boolean)
     return resolved&&resolver(source.path,stem)===resolved?'[['+stem:match;
   });
   if(!source.links.includes(hub))body+='\n\nParent: [['+hub.slice(0,-3)+']]\n';
+  if(receipt.length&&!('sources' in (fields??{})))header=withSources(header,receipt);
   return header.replace(/^status: inbox/m,'status: reviewed\nreviewed: '+day)
     .replace(/^review_reason:/m,'inbox_review_reason:')+body;
 }
@@ -102,8 +127,7 @@ export class InboxFiling {
       validatePath(target,true);
       requireCheck(/^00 Inbox\/[^/%#|\[\]\r\n]+\.md$/.test(note.path)&&boundary(note,route.scope,route.sensitivity)
         &&store.privateScopes.includes(route.scope)&&store.privateScopes.includes(route.hubScope),'POLICY_WAIT');
-      requireCheck(note.sources.length===original.sources.length&&original.sources.every((s,i)=>
-        s.uri===note.sources[i].uri&&s.title===note.sources[i].title&&s.observedAt===note.sources[i].observedAt),'SOURCE_CHECK_REQUIRED');
+      requireCheck(sourcesMatch(note,original.sources,declaresSources(original.proposed)),'SOURCE_CHECK_REQUIRED');
       const checkHub=(notes:Note[])=>{
         const hub=notes.find(n=>n.path===route.hub);
         requireCheck(hub&&boundary(hub,route.hubScope,route.sensitivity)&&!store.work.active('note:'+route.hub),'HUB_REQUIRED');
@@ -142,16 +166,16 @@ export class InboxFiling {
           const compare=(s:string)=>s.normalize('NFKC').trim().toLowerCase();
           requireCheck(!a.notes.some(n=>n.path!==note.path&&(compare(posix.basename(n.path))===compare(posix.basename(target))||
             compare(n.title)===compare(note.title)||compare(n.body)===compare(note.body)||
-            n.sources.some(s=>note.sources.some(t=>s.uri===t.uri)))),'POSSIBLE_DUPLICATE');
+            sameSources(n.sources,original.sources))),'POSSIBLE_DUPLICATE');
           requireCheck(!current.unresolved.length,'CHECK_LINKS');
           if(!plan){
-            const markdown=prepared(current,a.notes,route.hub,day,pinned);
+            const markdown=prepared(current,a.notes,route.hub,day,pinned,original.sources);
             const destination=parseNote(target,markdown,'');
             requireCheck(!promotionLinkChanges(a.notes,current,destination).length,'CHECK_LINKS');
             plan={nonce:randomUUID(),id:original.id,job:job.id,hub:route.hub,day,stage:destination.revision,target};
             store.db.prepare('INSERT OR REPLACE INTO inbox_filing VALUES(?,?,?)').run(job.id,day,JSON.stringify(plan));
           }
-          const markdown=staged?.proposed??prepared(current,a.notes,route.hub,plan.day,pinned);
+          const markdown=staged?.proposed??prepared(current,a.notes,route.hub,plan.day,pinned,original.sources);
           requireCheck(revision(markdown)===plan.stage&&
             !promotionLinkChanges(a.notes,current,parseNote(target,markdown,'')).length,'CHECK_LINKS');
           const sources=original.sources;

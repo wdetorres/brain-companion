@@ -179,3 +179,29 @@ test('pinned migrations preserve code literals and hold ambiguous Inbox links',a
   assert.equal((await worker([{operationId:op.id,revision:op.revision}]).runDue(now)).held,1);
   assert.equal((await store.inspect(op.path)).markdown,input.markdown);
 });
+function bare(id:string,sources:{uri:string,observedAt:string,title:string,excerpt?:string}[],body='Example evidence '+id){
+  const markdown=header+'type: fact\nstatus: inbox\nconfidence: verified\n---\n# Record '+id+'\n'+body+'\n';
+  return {path:'00 Inbox/'+id+'.md',markdown,sources,expectedRevision:null,idempotencyKey:'bare-capture-'+id,filingIntent:'auto' as const};
+}
+test('a capture without frontmatter sources files with its receipt sources recorded on the filed note',async t=>{
+  const {store,save,worker}=await setup(t);
+  const sources=[{uri:'urn:demo:bare',observedAt:'2026-04-01T12:00:00Z',title:'Receipt only',excerpt:'Supporting line'}];
+  const op=await save(bare('A',sources));
+  assert.equal((await worker().runDue(now)).filed,1);
+  const result=(await store.operation(op.id))?.filingResult;
+  assert.equal(result?.status,'filed');
+  const note=await store.inspect(target);
+  assert.deepEqual(note.sources,sources);
+  assert.equal(note.invalidPrivacy,false);
+  assert.match(note.markdown,/status: reviewed\nreviewed: 2026-04-10/);
+});
+test('a shared channel link alone is not a duplicate, but a repeated source set is',async t=>{
+  const {store,save,worker}=await setup(t);
+  const channel={uri:'urn:demo:channel',observedAt:'2026-04-01T12:00:00Z',title:'Channel'};
+  await writeFile(join(store.vault,'02 Areas/Example/Earlier.md'),header+'sources: '+JSON.stringify([channel])+'\n---\n# Earlier\nOlder note\n');
+  const other=await save(bare('A',[channel,{uri:'urn:demo:thread-1',observedAt:'2026-04-02T12:00:00Z',title:'Thread'}]));
+  const repeat=await save(bare('B',[channel],'Different words'));
+  await worker().runDue(now);
+  assert.equal((await store.operation(other.id))?.filingResult?.status,'filed');
+  assert.equal((await store.operation(repeat.id))?.filingResult?.reason,'POSSIBLE_DUPLICATE');
+});
