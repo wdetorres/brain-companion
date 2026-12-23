@@ -31,6 +31,7 @@ export class BrainStore {
   readonly index:NoteIndex;
   readonly work:WorkQueue;
   filing?:{legacyInbox:boolean;mode:string;schedule:string;providerConfigured:boolean};
+  fileNow?:(principal:Principal)=>Promise<{processed:number;filed:number;held:number;link_pending:number;remaining:number}>;
   pinnedInbox?:(op:Operation)=>boolean;
   private inboxOwner(path:string,rev:string){
     if(this.intakePolicy||!isCaptureInbox(path))return;

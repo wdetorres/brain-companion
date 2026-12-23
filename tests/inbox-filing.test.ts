@@ -205,3 +205,24 @@ test('a shared channel link alone is not a duplicate, but a repeated source set 
   assert.equal((await store.operation(other.id))?.filingResult?.status,'filed');
   assert.equal((await store.operation(repeat.id))?.filingResult?.reason,'POSSIBLE_DUPLICATE');
 });
+test('file now retries today\'s holds with the nightly checks and leaves the nightly marker alone',async t=>{
+  const {store,save,worker}=await setup(t);
+  const op=await save();
+  assert.equal((await worker([],undefined,[{...route,scope:'personal'}]).runDue(now)).held,1);
+  assert.equal((await store.operation(op.id))?.filingResult?.reason,'ROUTE_REQUIRED');
+  assert.equal((await worker().runDue(now)).processed,0);
+  const filer=worker();
+  assert.deepEqual(await filer.runNow(now),{processed:1,filed:1,held:0,link_pending:0,remaining:0});
+  assert.deepEqual(await filer.runNow(now),{processed:0,filed:0,held:0,link_pending:0,remaining:0});
+  assert.equal(store.db.prepare("SELECT value FROM metadata WHERE key='inbox-day'").get()?.value,'2026-04-10');
+  assert.equal((await store.inspect(target)).sources.length,1);
+});
+test('file now tries each held note once per day and reports what is left',async t=>{
+  const {store,save,worker}=await setup(t);
+  for(const id of ['A','B'])await save(request(id));
+  const filer=worker([],undefined,[{...route,scope:'personal'}]);
+  assert.deepEqual(await filer.runNow(now),{processed:2,filed:0,held:2,link_pending:0,remaining:0});
+  assert.equal((await filer.runNow(now)).processed,0);
+  assert.equal(store.db.prepare("SELECT value FROM metadata WHERE key='inbox-day'").get(),undefined);
+  assert.equal((await worker().runDue(next)).filed,2);
+});
