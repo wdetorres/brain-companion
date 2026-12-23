@@ -36,6 +36,7 @@ test('security material is still blocked',()=>{
     ['TIN: 123 456 789 000',/government ID/],
     ['SSN: 123  45  6789',/government ID/],
     ['IBAN: DE89-3704-0044-0532-0130-00',/account number/],
+    ['IBAN: DE00 0000 0000 0000 0000 00\nIBAN: de89 3704 0044 0532 0130 00',/account number/],
     ['Account number: 1234567890',/account number/],
     ['TIN: 123-456-789-000',/government ID/],
     ['123-45-6789',/government ID/],
