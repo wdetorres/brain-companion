@@ -107,7 +107,6 @@ export class BrainStore {
       if(!safeSource(s.uri)){
         let decoded=s.uri;try{decoded=decodeURIComponent(s.uri);}catch{}
         const kind=prohibitedKind(decoded);
-        if(kind==='an email address')return `${where} link contains an email address. Link without it, for example a Gmail link of the form https://mail.google.com/mail/u/0/#all/<id> instead of ?authuser=<email>, and use the same link in the front matter sources.`;
         return kind?`${where} link contains ${kind}. Remove it from the link.`:`${where} link is not an allowed source link (use https, obsidian or urn, with no credentials, tokens or path tricks).`;
       }
       const titleKind=prohibitedKind(s.title);
@@ -116,7 +115,7 @@ export class BrainStore {
       if(excerptKind)return `${where} excerpt contains ${excerptKind}.`;
     }
     const textKind=prohibitedKind(note.markdown);
-    if(textKind)return `The note text or front matter contains ${textKind}${textKind==='an email address'?' (check the source links in the front matter too)':''}.`;
+    if(textKind)return `The note text or front matter contains ${textKind}.`;
     const pathKind=prohibitedKind(note.path);
     if(pathKind)return `The note path contains ${pathKind}.`;
     if(!this.permitted(note,sources,principal,'inbox'))return this.labelProblem(note);

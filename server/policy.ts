@@ -14,18 +14,40 @@ export class RetentionDenied extends Error {
 }
 
 // Content classification is a responsibility of the approved source lane. Reject
-// common accidental disclosures in addition to the mandatory boundary labels.
-const prohibitedKinds:[string,RegExp][]=[
-  ['a private key',/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/i],
-  ['a bearer token',/\bBearer\s+[a-z\d._~+/-]{12,}/i],
-  ['an API key or access token',/\b(?:sk-(?:ant-)?|gh[pousr]_|github_pat_)[a-z\d_-]{16,}/i],
-  ['a password or secret',/\b(?:api[_ -]?key|password|client[_ -]?secret|access[_ -]?token)\s*[:=]\s*\S+/i],
-  ['an email address',/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i],
-  ['an ID-like number',/\b\d{3}-\d{2}-\d{4}\b/i],
+// security material (secrets, codes, card, bank and ID numbers) in addition to the
+// mandatory boundary labels.
+// Only security material is blocked. Personal details the owner chose to keep
+// (email addresses, phone numbers, home addresses, health or money notes) are
+// allowed. Client data is still governed by the contains_client_data label.
+const secretLabel=String.raw`api[_ -]?key|password|passwd|passcode|pass[_ -]?phrase|client[_ -]?secret|secret[_ -]?key|access[_ -]?token|refresh[_ -]?token|auth[_ -]?token|session[_ -]?token|pin(?:[_ -]?code)?|otp|one[_ -]?time[_ -]?(?:code|password|pin)|verification[_ -]?code|security[_ -]?code|(?:2fa|mfa|totp)[_ -]?(?:code|secret)?|backup[_ -]?codes?|recovery[_ -]?(?:codes?|phrase|key)|seed[_ -]?phrase|mnemonic|cvv|cvc`;
+const idLabel=String.raw`ssn|social[_ -]?security(?:[_ -]?number)?|tin|tax[_ -]?(?:id|identification)(?:[_ -]?number)?|passport(?:[_ -]?(?:number|no))?|driver'?s?[_ -]?licen[cs]e(?:[_ -]?(?:number|no))?|national[_ -]?id|philsys|psn|umid|sss[_ -]?(?:number|no)|crn`;
+const accountLabel=String.raw`(?:bank[_ -]?)?account[_ -]?(?:number|no)|acct[_ -]?(?:number|no)|routing[_ -]?(?:number|no)|iban|card[_ -]?(?:number|no)`;
+function luhnCard(value:string):boolean {
+  // Standalone numbers only: digits inside links, ids or words (thread-f:123...)
+  // are not card numbers. Unseparated runs must be 15 or 16 digits long.
+  for(const m of value.matchAll(/(?<![\w:/=#.?&+-])\d(?:[ -]?\d){12,18}(?![\w-])/g)){
+    const digits=m[0].replace(/\D/g,'');
+    if(digits.length<13||digits.length>19||/^(\d)\1+$/.test(digits))continue;
+    if(digits.length===m[0].length&&digits.length!==15&&digits.length!==16)continue;
+    let sum=0;
+    for(let i=0;i<digits.length;i++){let d=+digits[digits.length-1-i];if(i%2){d*=2;if(d>9)d-=9;}sum+=d;}
+    if(sum%10===0)return true;
+  }
+  return false;
+}
+const prohibitedKinds:[string,(value:string)=>boolean][]=[
+  ['a private key',v=>/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/i.test(v)],
+  ['a bearer token',v=>/\bBearer\s+[a-z\d._~+/-]{12,}/i.test(v)],
+  ['an API key or access token',v=>/\b(?:sk-(?:ant-)?|gh[pousr]_|github_pat_)[a-z\d_-]{16,}|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[a-z\d-]{10,}|\bAIza[\w-]{35}/i.test(v)],
+  ['a password, code or other secret',v=>new RegExp(String.raw`\b(?:${secretLabel})\s*[:=]\s*\S+`,'i').test(v)],
+  ['a card number',luhnCard],
+  ['a bank or card account number',v=>new RegExp(String.raw`\b(?:${accountLabel})\s*[:=#]\s*[a-z]{0,4}[\d][\d -]{4,}`,'i').test(v)],
+  ['a government ID number',v=>/\b\d{3}-\d{2}-\d{4}\b|\b\d{3}-\d{3}-\d{3}(?:-\d{3,5})?\b/.test(v)
+    ||new RegExp(String.raw`\b(?:${idLabel})\s*[:=#]\s*[a-z\d][a-z\d -]{4,}`,'i').test(v)],
 ];
 // Names the kind of blocked material without returning the matched text.
 export function prohibitedKind(value:string):string|undefined {
-  return prohibitedKinds.find(([,pattern])=>pattern.test(value))?.[0];
+  return prohibitedKinds.find(([,matches])=>matches(value))?.[0];
 }
 export function hasProhibitedMaterial(value:string):boolean {
   return prohibitedKind(value)!==undefined;
