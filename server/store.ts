@@ -6,11 +6,11 @@ import { mkdir, readFile, rename, open, unlink, stat, link } from 'node:fs/promi
 import { resolve, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { connectionMarkdown } from '../src/links.ts';
+import { connectionMarkdown, createNoteResolver } from '../src/links.ts';
 import { questionVersion } from './jev.ts';
 import { rephraseHint, relatedNotes, shortlist } from './retrieval.ts';
 import type { SearchCheck } from './search-lessons.ts';
-import { folderFor, parseNote, revision, safePath } from './vault.ts';
+import { folderFor, parseNote, rawLinks, revision, safePath } from './vault.ts';
 import { NoteIndex } from './note-index.ts';
 import { WorkQueue } from './work.ts';
 import { correctedMarkdown } from './correction.ts';
@@ -37,12 +37,21 @@ export const updateMemorySchema=z.object({
 }).strict().refine(v=>v.edits.length||v.supersededBy,'Supply edits, supersededBy or both');
 export const learnSearchSchema=z.object({question:z.string().trim().min(3).max(500),path:z.string().min(1).max(512).optional(),forget:z.boolean().default(false)})
   .strict().refine(v=>v.forget!==!!v.path,'Supply the path of the note that answers, or forget');
+// Only these two labels trade places. Private and high labels never change.
+const swappable=['normal','internal'] as const;
+export const relabelMemorySchema=z.object({
+  path:z.string().min(1).max(512),expectedRevision:safeRevision.min(1),
+  sensitivity:z.enum(swappable),reason:z.string().trim().min(1).max(300),
+  sources:candidateSchema.shape.sources,idempotencyKey:z.string().min(8).max(128)
+}).strict();
 export class BrainStore {
   readonly db:DatabaseSync; readonly vault:string; readonly judge:Judge; readonly accept:Set<string>;
   readonly index:NoteIndex;
   readonly work:WorkQueue;
   filing?:{legacyInbox:boolean;mode:string;schedule:string;providerConfigured:boolean};
   fileNow?:(principal:Principal)=>Promise<{processed:number;filed:number;held:number;link_pending:number;remaining:number}>;
+  // The Brain owner. Only they may change a note's sensitivity label.
+  relabelOwner?:string;
   pinnedInbox?:(op:Operation)=>boolean;
   private inboxOwner(path:string,rev:string){
     if(this.intakePolicy||!isCaptureInbox(path))return;
@@ -147,6 +156,13 @@ export class BrainStore {
     this.assertStorage(proposed,input.sources,this.principal,file);
     return proposed;
   }
+  // A recorded label change may differ from its earlier text only by the
+  // sensitivity it names, and only between normal and internal.
+  private relabelBoundary(before:Note,after:Note,change:{from:string;to:string}){
+    if(!before.privacy||!after.privacy||before.invalidPrivacy||after.invalidPrivacy)return false;
+    const {sensitivity:from,...a}=before.privacy,{sensitivity:to,...b}=after.privacy;
+    return from===change.from&&to===change.to&&from!==to&&[from,to].every(v=>(swappable as readonly string[]).includes(v))&&JSON.stringify(a)===JSON.stringify(b);
+  }
   private assertTransition(current:Note|undefined,proposed:Note,sources:Source[],file=false){
     if(!current)return;
     if(!this.readable(current) || !this.sameBoundary(current,proposed))throw new RetentionDenied();
@@ -173,7 +189,7 @@ export class BrainStore {
     for(const [path,text] of [[op.promotion?.sourcePath??op.path,op.before],[op.path,op.promotion?.destinationBefore]] as const){
       if(text==null)continue;
       const previous=parseNote(path,text,'');
-      if(!this.sameBoundary(previous,proposed))throw new RetentionDenied();
+      if(!(op.relabel?this.relabelBoundary(previous,proposed,op.relabel):this.sameBoundary(previous,proposed)))throw new RetentionDenied();
       this.assertStorage(previous,op.sources,p,file);
     }
   }
@@ -709,6 +725,60 @@ export class BrainStore {
     const op:Operation={id:randomUUID(),path:input.path,actor,at:now,status:'needs_attention',reason:'Update retained',category:proposed.category||current.category,before:current.markdown,proposed:markdown,sources:input.sources,expectedRevision:input.expectedRevision};
     return this.apply(op,target,input.expectedRevision,()=>{this.save(op,input.idempotencyKey,fingerprint);return op;});
   });}
+  // Changes a filed note's sensitivity between normal and internal, and nothing
+  // else: the service rewrites only the label line, so no other edit can move
+  // a label, and the change is an ordinary journaled write that undo_memory
+  // reverses. Scope, portability and the client-data flag stay locked.
+  relabelMemory(raw:z.input<typeof relabelMemorySchema>,actor:string):Promise<Operation>{return this.exclusive(async()=>{
+    const input=relabelMemorySchema.parse(raw),fingerprint=revision(JSON.stringify(input));
+    if(this.intakePolicy||hasProhibitedMaterial(input.reason)||hasProhibitedMaterial(input.idempotencyKey)||isManagedMemory(input.path))throw new RetentionDenied();
+    if(!this.relabelOwner||this.principal?.userId!==this.relabelOwner)throw Error('Only the Brain owner can change a note\'s label');
+    const target=await safePath(this.vault,input.path,true);
+    if(isCaptureInbox(input.path)||!['projects','areas','resources'].includes(folderFor(input.path)))throw Error('Only notes in Projects, Areas or Resources can change label');
+    const existing=this.db.prepare('SELECT payload,fingerprint FROM operations WHERE idem=?').get(input.idempotencyKey);
+    if(existing){
+      if(existing.fingerprint!==fingerprint)throw Error('Idempotency key reused with different content');
+      const op:Operation=JSON.parse(String(existing.payload));this.assertRetry(op);
+      if(op.status==='pending')await this.scan();
+      return this.operationRecord(op.id)!;
+    }
+    const notes=await this.scan(),current=notes.find(n=>n.path===input.path);
+    if(!current||!this.readable(current))throw Error('Note not found');
+    if(current.revision!==input.expectedRevision)throw Error('The note changed since you read it. Inspect it again and resubmit');
+    if(!this.accept.has('update'))throw Error('Updates are not enabled');
+    if(this.filingUnfinished(input.path))throw Error('Filing of this note is still finishing. Try again after the next filing run');
+    const from=current.privacy?.sensitivity;
+    if(!current.privacy||current.invalidPrivacy||!(swappable as readonly string[]).includes(from??''))
+      throw Error('Only normal and internal labels can change; private and high labels stay as they are');
+    if(from===input.sensitivity)throw Error('The note already has that label');
+    const header=current.markdown.slice(0,current.markdown.length-current.body.length);
+    const lines=header.split(/(?<=\n)/),at=lines.flatMap((l,i)=>/^sensitivity:[ \t]*(?:normal|internal)[ \t]*\r?\n?$/.test(l)?[i]:[]);
+    if(!header.startsWith('---')||at.length!==1)throw Error('The note needs exactly one sensitivity line in its front matter');
+    lines[at[0]]=lines[at[0]].replace(/(normal|internal)/,input.sensitivity);
+    const markdown=lines.join('')+current.body;
+    const proposed=this.assertCandidate({path:input.path,markdown,sources:input.sources,expectedRevision:input.expectedRevision,idempotencyKey:input.idempotencyKey},true);
+    const {sensitivity:_a,...kept}=current.privacy,{sensitivity:_b,...next}=proposed.privacy??{sensitivity:''};
+    if(proposed.invalidPrivacy||proposed.privacy?.sensitivity!==input.sensitivity||JSON.stringify(kept)!==JSON.stringify(next))throw new RetentionDenied();
+    this.assertStorage(current,input.sources,this.principal,true);
+    // A normal note must not name stricter notes, or a reader of normal notes
+    // learns those names. Links into this note need no change either way.
+    if(input.sensitivity==='normal'){
+      const stricter=this.stricterNamed(notes,current.path,current.markdown);
+      if(stricter.length)throw Error('This note links '+stricter.length+' note(s) that are not normal, such as '+stricter[0]+'. Remove those links first');
+    }
+    if(undoLinkChanges(notes,[{path:input.path,before:current.markdown,after:markdown}]).length)throw Error('This change would break links from other notes');
+    const op:Operation={id:randomUUID(),path:input.path,actor,at:new Date().toISOString(),status:'needs_attention',
+      reason:'Label change requested',relabel:{from:from!,to:input.sensitivity,reason:input.reason},category:proposed.category||current.category,
+      before:current.markdown,proposed:markdown,sources:input.sources,expectedRevision:input.expectedRevision};
+    return this.apply(op,target,input.expectedRevision,()=>{this.save(op,input.idempotencyKey,fingerprint);return op;});
+  });}
+  // Notes named anywhere in this text, front matter included (supersedes,
+  // superseded_by, parent), whose label is not normal.
+  private stricterNamed(notes:Note[],path:string,markdown:string){
+    const resolve=createNoteResolver(notes);
+    const named=new Set(rawLinks(markdown).map(raw=>resolve(path,raw)).filter((p):p is string=>!!p&&p!==path));
+    return [...named].filter(p=>{const n=notes.find(x=>x.path===p);return !!n&&n.privacy?.sensitivity!=='normal';});
+  }
   private filingUnfinished(path:string){
     if(!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inbox_filing'").get())return false;
     return !!this.db.prepare("SELECT 1 FROM inbox_filing WHERE plan IS NOT NULL AND json_extract(plan,'$.target')=?").get(path);
@@ -726,7 +796,10 @@ export class BrainStore {
     const notes=await this.scan();
     for(const current of notes.filter(n=>n.path===original.path||n.path===original.promotion?.sourcePath)){
       this.assertStorage(current,original.sources,principal,!!original.promotion||!isCaptureInbox(current.path));
-      if(!this.sameBoundary(current,parseNote(original.path,original.proposed,'')))throw new RetentionDenied();
+      // After a label change, the note may already carry its earlier label
+      // again (a finished undo being retried), which is just as authorized.
+      if(!this.sameBoundary(current,parseNote(original.path,original.proposed,''))&&
+        !(original.relabel&&original.before!==null&&this.sameBoundary(current,parseNote(original.path,original.before,''))))throw new RetentionDenied();
     }
     const completed=this.db.prepare("SELECT payload FROM operations WHERE json_extract(payload,'$.undo.operationId')=? AND json_extract(payload,'$.status')='applied' LIMIT 1").get(original.id);
     if(completed)return JSON.parse(completed.payload as string);
@@ -738,6 +811,10 @@ export class BrainStore {
     const scope=original.promotion?'promote':original.before===null?'new':'update';
     if(!this.accept.has(scope)){op.reason='Undo requires enabled '+scope+' writes';return finish();}
     if(input.expectedRevision!==original.revision){op.reason='Undo requires the original resulting revision; later edits must be preserved';return finish();}
+    // Undoing a change to internal makes the note normal again, so the same
+    // link check as a direct change to normal applies.
+    if(original.relabel?.from==='normal'&&original.before!==null&&this.stricterNamed(notes,original.path,original.before).length){
+      op.reason='Undo would make this note normal while it links notes that are not normal. Remove those links or change their labels first';return finish();}
     return this.applyUndo(op,notes,finish);
   });}
   private async applyUndo(op:Operation,notes:Note[],finish:()=>Operation):Promise<Operation>{

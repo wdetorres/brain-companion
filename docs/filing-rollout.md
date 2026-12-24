@@ -78,3 +78,12 @@ The SDK streams up to 50,000 output tokens, including thinking. The worker allow
 One run processes up to 25 items. The usage ledger reserves worst-case cost before dispatch, persists timeouts, limits each revision to three attempts and separates model, policy, prompt and retrieval versions in the cache. Logs contain aggregate counts. Investigate an oldest runnable age above 36 hours across two runs. Keep one serialized writer even if retrieval or provider workers move to a queue later.
 
 Run `npm run test:filing` for labeled offline checks and `npm run bench:memory` for synthetic receipt throughput at 250, 10,000 and 100,000 records. The benchmark bulk-seeds SQLite, then measures individual full-durability captures, exact keyword recall by a second client and a sample of projections. It excludes real Sync network delay, general semantic recall, host hardware and model latency.
+
+## Changing a note between normal and internal
+
+Ordinary writes never change a note's privacy labels. The owner-only `relabel_memory` tool is the one way to move a filed note between `normal` and `internal`, in either direction:
+
+- Only the `sensitivity:` line in the front matter changes. Private and high labels, scope, portability and the client-data flag stay as they are.
+- A note can become normal only when every note it links is normal, so a normal page never names a stricter one. A note that becomes internal needs no check: notes that already link it keep showing the name they showed before.
+- The change is a recorded write with the label move kept on the operation, and `undo_memory` reverses it.
+- After a project hub becomes internal, internal notes filed into it get a Related link on the hub again, because their labels now match.
