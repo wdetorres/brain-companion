@@ -153,6 +153,13 @@ export class BrainStore {
     this.assertStorage(proposed,input.sources,this.principal,file);
     return proposed;
   }
+  // A recorded label change may differ from its earlier text only by the
+  // sensitivity it names, and only between normal and internal.
+  private relabelBoundary(before:Note,after:Note,change:{from:string;to:string}){
+    if(!before.privacy||!after.privacy||before.invalidPrivacy||after.invalidPrivacy)return false;
+    const {sensitivity:from,...a}=before.privacy,{sensitivity:to,...b}=after.privacy;
+    return from===change.from&&to===change.to&&from!==to&&[from,to].every(v=>(swappable as readonly string[]).includes(v))&&JSON.stringify(a)===JSON.stringify(b);
+  }
   private assertTransition(current:Note|undefined,proposed:Note,sources:Source[],file=false){
     if(!current)return;
     if(!this.readable(current) || !this.sameBoundary(current,proposed))throw new RetentionDenied();
@@ -179,7 +186,7 @@ export class BrainStore {
     for(const [path,text] of [[op.promotion?.sourcePath??op.path,op.before],[op.path,op.promotion?.destinationBefore]] as const){
       if(text==null)continue;
       const previous=parseNote(path,text,'');
-      if(!this.sameBoundary(previous,proposed))throw new RetentionDenied();
+      if(!(op.relabel?this.relabelBoundary(previous,proposed,op.relabel):this.sameBoundary(previous,proposed)))throw new RetentionDenied();
       this.assertStorage(previous,op.sources,p,file);
     }
   }
