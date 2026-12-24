@@ -113,7 +113,7 @@ SYNC_ENABLED=false</code></pre>
         <pre tabindex="0" aria-label="Example MCP endpoint, replace with your own"><code>https://brain.example.com/mcp</code></pre>
         <p class="caption">Example domain only. Replace it with the origin you control. A skill or this repository does not grant access to the maintainer’s personal service.</p>
         <ol>
-          <li>Call <code>brain_status</code> to check enabled actions, folders, and sync status.</li>
+          <li>Call <code>brain_status</code> and read <code>rules</code> first: how this server saves, corrects, and files right now. It also lists enabled actions, folders, and sync status.</li>
           <li>Read <code>brain://policy</code>. Tool-only clients can inspect the four policy files by path.</li>
           <li>Search for your synthetic note, then inspect its full Markdown and revision.</li>
           <li>Verify a synthetic capture, an exact retry, and client revocation before introducing private sources.</li>

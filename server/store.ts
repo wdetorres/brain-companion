@@ -1,3 +1,4 @@
+import { currentRules } from './rules.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { canFile, canRead, canSendToJev, canStoreInbox, hasProhibitedMaterial, prohibitedKind, intakePolicySchema, isManagedMemory, managedNote, legacyCanStore, RetentionDenied, safeSource, type IntakePolicy, type Labels, type Principal } from './policy.ts';
@@ -460,9 +461,12 @@ export class BrainStore {
       return this.hasGovernedRecords?{...status,work:[],index:{parsedThisRefresh:0}}:{...status,...this.searchCheckView(notes)};
     });
     await this.syncReady;if(this.syncView)return this.syncView.status;return this.exclusive(async()=>this.statusFrom(await this.scan()));}
+  // Restricted clients have their own contract, so these rules are not theirs.
+  rules(){return this.intakePolicy?undefined:currentRules(this);}
   policy(){return this.exclusive(async()=>{
     if(this.principal&&this.intakePolicy)return 'Only approved source and scope grants are available on this client. Keep excluded content at origin.';
-    const parts:string[]=[];for(const path of ['BRAIN.md','AGENTS.md','CONTEXT.md','PARA.md']){const text=await readOptional(await safePath(this.vault,path));if(text!==null){if(Buffer.byteLength(text)>65536)throw Error('Policy is too large; inspect its file directly');parts.push('# '+path+'\n\n'+text);}}return parts.join('\n\n')||'No vault-specific policy files are present. Follow brain://guide and the owner-authorized scope.';});}
+    const parts:string[]=[];for(const path of ['BRAIN.md','AGENTS.md','CONTEXT.md','PARA.md']){const text=await readOptional(await safePath(this.vault,path));if(text!==null){if(Buffer.byteLength(text)>65536)throw Error('Policy is too large; inspect its file directly');parts.push('# '+path+'\n\n'+text);}}const notes=parts.join('\n\n')||'No vault-specific policy files are present. Follow brain://guide and the owner-authorized scope.',rules=this.rules();
+    return rules?`${rules}\n\nThese rules outrank the notes below on how to save, correct and file. The notes still decide what may be saved, from which sources and by whom.\n\n${notes}`:notes;});}
   private visibleNote(n:Note){
     if(!this.principal)return n;
     const visible=(paths:string[]|undefined)=>paths?.filter(path=>{
