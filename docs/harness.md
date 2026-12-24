@@ -19,7 +19,7 @@ V2 records an authorized contribution, searchable text and pending work together
 
 ## Legacy clients
 
-The fourteen legacy tools are `brain_status`, `search`, `recall`, `inspect`, `assess_memory`, `remember`, `undo_memory`, `list_work`, `claim_work`, `finish_work`, `review_memory`, `promote`, `suggest_connections`, and `review_connection`. An Inbox-first server adds `update_memory`, which corrects a filed note in place. Servers without a strict intake policy add `learn_search`, which teaches search from a miss. The [agent guide](agent-guide.md) is also served as `brain://guide`. `brain://policy` opens with the live rules from `brain_status.rules`, then exposes the owner's local policy files to authorized clients. The rules are written from the running settings, so they stay right when a copied note, skill or prompt falls behind.
+The fourteen legacy tools are `brain_status`, `search`, `recall`, `inspect`, `assess_memory`, `remember`, `undo_memory`, `list_work`, `claim_work`, `finish_work`, `review_memory`, `promote`, `suggest_connections`, and `review_connection`. An Inbox-first server adds `update_memory`, which corrects a filed note in place. Servers without a strict intake policy add `learn_search`, which teaches search from a miss. The [agent guide](agent-guide.md) is also served as `brain://guide`. `brain://policy` exposes the owner's local policy files to authorized clients.
 
 ## Legacy retrieval and external assessment
 
