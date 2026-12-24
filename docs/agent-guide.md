@@ -55,6 +55,12 @@ If `brain_status.allowPrivateSynthesis` is enabled, check `privateScopes` before
 
 If `brain_status.allowPrivatePersonalStorage` is true, the server also accepts notes explicitly labeled `scope: personal`, `sensitivity: high`, `portability: private`, and `contains_client_data: false` via Inbox-first storage. Skip `assess_memory` and omit assessment fields for these notes; do not put their contents in Jev queries or excerpts. Use a new operation key for a new submission after a known retained refusal, not for an uncertain save. The policy does not authorize changing an existing note’s private personal classification or filing work or client material under it.
 
+### Correct a filed note
+
+When a fact in a filed note changed or was wrong, correct that note instead of saving a second one that disagrees. Search and `inspect(path)` first, then call `update_memory` with `path`, its `revision` as `expectedRevision`, `sources`, a short `reason` and a unique `idempotencyKey`. Each edit replaces `find` with `replace`. Copy `find` from the note body, long enough to appear once. If another note now covers the whole subject, set `supersededBy` to its path, with or without edits.
+
+The service keeps the privacy labels and sources, sets `updated`, and adds your reason and first source under `## Changes`. It refuses an edit that drops more than half of a longer note, breaks a link from another note, or was based on an old revision. The earlier text stays in history and `undo_memory` restores it. Notes in Projects, Areas and Resources can be updated. For a note still in the Inbox, save a new note that opens with `Updates [[note name]]`. Keep a genuine conflict between sources visible; do not pick a side by overwriting it.
+
 ### Daily filing for new captures
 
 Check `brain_status.filing.legacyInbox`. Only when it is `true` and the live schema supports it, supply the optional top-level `filingIntent` on `remember`. If the flag is absent or false, omit the field and follow existing client-owned filing. If discovery conflicts with the flag, keep the action pending.
