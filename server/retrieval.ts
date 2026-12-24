@@ -34,9 +34,6 @@ export function queryWords(text:string):string[] {
   const subject=words.filter(w=>!common.has(w));
   return (subject.length?subject:words).slice(0,40);
 }
-// Limits an index query to what a note itself says, leaving out the wording
-// that past questions taught.
-export const ownWords=(match:string)=>'{title body extra} : ('+match+')';
 export const titleWords=(path:string)=>path.split('/').pop()!.replace(/\.md$/,'').replace(/[-_]+/g,' ');
 // Navigation pages and run logs repeat every subject without answering it.
 // Archives stay searchable but should not outrank the live note.

@@ -25,6 +25,20 @@ export function providerSettings(env:NodeJS.ProcessEnv){
     monthlyUsd:rates[0],inputUsdPerMillion:rates[1],outputUsdPerMillion:rates[2]};
 }
 
+// Every server that can be taught checks its lessons, with or without automatic
+// filing. The half hour lets a 02:00 filing pass move its notes first.
+export function startSearchCheck(store:BrainStore){
+  const controller=new AbortController();let running:Promise<void>|undefined;
+  const tick=()=>{
+    running??=store.checkSearch(dayKey(new Date(Date.now()-30*60_000)),controller.signal)
+      .then(check=>{if(check)console.info(JSON.stringify({event:'brain_search_check',...check}));})
+      .catch(()=>console.warn('Search check interrupted')).finally(()=>{running=undefined;});
+  };
+  tick();
+  const timer=setInterval(tick,61000).unref();
+  return async()=>{clearInterval(timer);controller.abort();await running;};
+}
+
 export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,auth?:DatabaseSync){
   const raw=env.BRAIN_MEMORY_POLICY,pilot=env.BRAIN_MEMORY_PILOT;
   let active:((p:Principal)=>boolean)|undefined;
@@ -72,7 +86,7 @@ export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,
     ...(providerConfigured?{sonnet56:settings.model===sonnet56,inputLimit,outputLimit,monthlyUsd:settings.monthlyUsd,
       inputUsdPerMillion:settings.inputUsdPerMillion,outputUsdPerMillion:settings.outputUsdPerMillion}:{})}));
   const startupSync=store.lastSync;
-  let recovering:Promise<void>|undefined,filing:Promise<void>|undefined,local:Promise<void>|undefined,checking:Promise<void>|undefined;
+  let recovering:Promise<void>|undefined,filing:Promise<void>|undefined,local:Promise<void>|undefined;
   const syncReady=()=>env.SYNC_ENABLED!=='true'||(store.lastSync!==startupSync&&store.syncStatus==='Last sync succeeded');
   if(inbox){
     const filer=inbox;
@@ -94,10 +108,6 @@ export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,
         .then(summary=>{if(summary.processed)console.info(JSON.stringify({event:'brain_inbox_run',...summary}));})
         .catch(()=>console.warn('Inbox filing interrupted')).finally(()=>{local=undefined;});
     }
-    // After the nightly filing pass, so moved notes are already in place.
-    checking??=(local??Promise.resolve()).then(()=>controller.signal.aborted?undefined:store.checkSearch(dayKey(new Date()),controller.signal))
-      .then(check=>{if(check)console.info(JSON.stringify({event:'brain_search_check',...check}));})
-      .catch(()=>console.warn('Search check interrupted')).finally(()=>{checking=undefined;});
     if(worker&&!filing){
       filing=worker.runDue(owner,new Date(),mode,controller.signal)
         .then(summary=>{if(summary.processed)console.info(JSON.stringify({event:'brain_filing_run',mode,...summary}));})
@@ -107,5 +117,5 @@ export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,
   tick();
   const catchup=setTimeout(tick,8000).unref();
   const timer=setInterval(tick,61000).unref();
-  return async()=>{clearTimeout(catchup);clearInterval(timer);controller.abort();await Promise.all([recovering,filing,local,checking]);};
+  return async()=>{clearTimeout(catchup);clearInterval(timer);controller.abort();await Promise.all([recovering,filing,local]);};
 }

@@ -495,14 +495,14 @@ export class BrainStore {
     const result:RecallResult={notes:evidence.map(h=>h.note),evidence,conflicts,excluded:hits.length-evidence.length-conflicts.length,status:'assessed',search:'Keyword shortlist + Jev evidence review',...(conflicts.length?{warning:'Conflicting evidence found. Address these conflicts and preserve dates/scope before answering.'}:{})};
     if(this.recallCache.size>=100)this.recallCache.delete(this.recallCache.keys().next().value!);this.recallCache.set(key,{at:Date.now(),result});return withLocal(result);
   });}
-  // Teaches search from a miss: the question, as first asked, is indexed beside
+  // Teaches search from a miss: the question, as first asked, leads to
   // the note that answered it and joins the nightly check.
   learnSearch(raw:z.input<typeof learnSearchSchema>,actor:string){return this.exclusive(async()=>{
     const {question,path,forget}=learnSearchSchema.parse(raw);
     if(this.intakePolicy||hasProhibitedMaterial(question))throw new RetentionDenied();
     const notes=await this.index.refresh(),lessons=this.index.lessons;
     if(forget){
-      const known=lessons.all().find(l=>l.question.toLowerCase()===question.toLowerCase()),taught=known&&notes.find(n=>n.path===known.path);
+      const known=lessons.find(question),taught=known&&notes.find(n=>n.path===known.path);
       const forgotten=!!known&&(!taught||this.readable(taught))&&lessons.forget(known.question);
       if(forgotten)await this.index.refresh();
       return {status:forgotten?'forgotten':'unknown'};
@@ -523,7 +523,7 @@ export class BrainStore {
   // Asks every taught question again, with and without what was taught. Runs on
   // the server without a model; each question takes its own turn in the queue.
   async checkSearch(day:string,signal?:AbortSignal):Promise<SearchCheck|undefined>{
-    if(this.closed||this.lastSearchCheck()?.day===day)return;
+    if(this.closed||this.lastSearchCheck()?.day===day||!this.index.lessons.all().length)return;
     const at=new Date().toISOString(),totals={first:0,topFive:0},without={first:0,topFive:0};let questions=0;
     const count=(sum:typeof totals,rank:number|null)=>{if(rank===1)sum.first++;if(rank!==null&&rank<=5)sum.topFive++;};
     const present=await this.exclusive(async()=>new Set((await this.index.refresh()).map(n=>n.path)));
@@ -536,7 +536,6 @@ export class BrainStore {
       });
       await new Promise(resolve=>setImmediate(resolve));
     }
-    if(!questions)return;
     const check:SearchCheck={at,questions,...totals,withoutLessons:without};
     this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('searchCheck',JSON.stringify({day,...check}));
     return check;

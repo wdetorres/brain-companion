@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {BrainStore} from '../server/store.ts';
 import {createMemoryMcp} from '../server/mcp.ts';
+import {startSearchCheck} from '../server/memory-runtime.ts';
 import {maxLessons,maxPerNote} from '../server/search-lessons.ts';
 
 // Every note and question here is invented. Real ones never belong in this repository.
@@ -111,4 +112,26 @@ test('other wordings never cause a question about a private note to be sent out'
   assert.equal((await f.store.recall('dentist crown',undefined,['molar','molar glossary','molar'])).status,'local');
   assert.equal((await f.store.recall('molar',undefined,['dentist crown','crown costs','dentist visit'])).status,'local');assert.equal(sent,0);
   assert.equal((await f.store.recall('molar glossary')).status,'unavailable');assert.equal(sent,1);
+});
+test('a server without automatic filing still checks its lessons by itself',async t=>{
+  const {store}=await fixture(t);await store.learnSearch({question,path:answer},'tester');
+  const stop=startSearchCheck(store);let status:any;
+  for(let i=0;i<100&&!status?.searchCheck;i++){await new Promise(r=>setTimeout(r,20));status=await store.asPrincipal({userId:'u',clientId:'c'} as any,()=>store.status());}
+  await stop();
+  assert.deepEqual({...status.searchCheck,at:''},{at:'',questions:1,first:1,topFive:1,withoutLessons:{first:0,topFive:0},missed:[]});
+});
+test('lessons leave the note index, and so search without them, exactly as it was',async t=>{
+  const files:Record<string,string>={};for(let i=0;i<12;i++)files[`n${i}.md`]=label+`# Note ${i}\n${'harbor '.repeat(1+i%4)}${'plan '.repeat(1+i%3)}${'filler '.repeat(i*3)}`;
+  const {store}=await fixture(t,files);
+  const plain=()=>store.index.rank(['harbor plan filler'],{plain:true}).map(r=>r.note.path);
+  await store.search('harbor');const before=plain(),rows=JSON.stringify(store.db.prepare('SELECT * FROM note_fts').all());
+  for(let i=0;i<8;i++)await store.learnSearch({question:`unrelated long question ${i} about many other harbor things`,path:`n${i}.md`},'tester');
+  assert.deepEqual(plain(),before);assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM note_fts').all()),rows);
+});
+test('letter case and accents written differently are the same question',async t=>{
+  const {store}=await fixture(t),other='02 Areas/Personal/garden-fence.md';
+  await store.learnSearch({question:'Äpfel Preis',path:other},'tester');await store.learnSearch({question:'a\u0308pfel  preis',path:answer},'tester');
+  assert.equal(store.index.lessons.all().length,1);assert.equal(await position(store,'äpfel preis'),0);
+  assert.deepEqual(await store.learnSearch({question:'ÄPFEL PREIS',forget:true},'tester'),{status:'forgotten'});
+  assert.equal(store.index.lessons.all().length,0);
 });
