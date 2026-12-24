@@ -266,7 +266,17 @@ test('an Inbox note linking by its Inbox path still holds the move',async t=>{
 });
 test('relinkMarkdown keeps aliases and headings and leaves other links alone',()=>{
   const notes=[parseNote('00 Inbox/A.md','# A\n',''),parseNote('02 Areas/Example/Other.md','# Other\n','')];
-  const note=parseNote('02 Areas/Example/L.md','# L\n[[00 Inbox/A|x]] [[A#h]] [[Other]] `[[00 Inbox/A]]`\n','');
+  const note=parseNote('02 Areas/Example/L.md','# L\n[[00 Inbox/A|x]] [[A#h]] [[Other]] `[[00 Inbox/A]]` ``[[00 Inbox/A]]``\n','');
   assert.equal(relinkMarkdown([...notes,note],note,'00 Inbox/A.md','02 Areas/Example/A.md'),
-    '# L\n[[02 Areas/Example/A|x]] [[02 Areas/Example/A#h]] [[Other]] `[[00 Inbox/A]]`\n');
+    '# L\n[[02 Areas/Example/A|x]] [[02 Areas/Example/A#h]] [[Other]] `[[00 Inbox/A]]` ``[[00 Inbox/A]]``\n');
+});
+test('a referring note the engine may not change holds the move before any link is rewritten',async t=>{
+  const {store,save,worker}=await setup(t);
+  const filed='02 Areas/Example/Linker.md',outside='02 Areas/Example/Readme.md';
+  await writeFile(join(store.vault,filed),header+'---\n# Linker\nSee [[00 Inbox/A]].\n');
+  await writeFile(join(store.vault,outside),'# Readme\nSee [[00 Inbox/A]].\n');
+  const op=await save();
+  await worker().runDue(now);
+  assert.equal((await store.operation(op.id))?.filingResult?.reason,'CHECK_LINKS');
+  assert.match((await store.inspect(filed)).markdown,/\[\[00 Inbox\/A\]\]/);
 });

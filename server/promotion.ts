@@ -52,10 +52,11 @@ export function undoLinkChanges(notes:Note[],files:FileChange[],move?:{from:stri
 // they point at `to`. Headings and aliases are kept. Other text is untouched.
 export function relinkMarkdown(notes:Note[],note:Note,from:string,to:string):string{
   const resolve=createNoteResolver(notes),head=note.markdown.slice(0,note.markdown.length-note.body.length);
-  // Code blocks and inline code are left exactly as written.
-  const body=note.body.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/).map((part,i)=>i%2?part:
-    part.replace(/(!?\[\[)([^\]|#]+)((?:#[^\]|]*)?(?:\|[^\]]*)?\]\])/g,
-      (m,open:string,raw:string,rest:string)=>resolve(note.path,raw)===from?open+to.replace(/\.md$/,'')+rest:m)).join('');
+  // Code blocks and inline code, with any number of backticks, are left
+  // exactly as written. A link the rewrite skips still holds the move.
+  const body=note.body.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|(`+)[\s\S]*?\2)|(!?\[\[)([^\]|#]+)((?:#[^\]|]*)?(?:\|[^\]]*)?\]\])/g,
+    (m,code:string|undefined,_ticks:string|undefined,open:string,raw:string,rest:string)=>
+      code!==undefined||resolve(note.path,raw)!==from?m:open+to.replace(/\.md$/,'')+rest);
   return head+body;
 }
 // Notes outside the Inbox whose links to `source` can be rewritten before it

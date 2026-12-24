@@ -194,7 +194,14 @@ export class InboxFiling {
           }
           const markdown=staged?.proposed??prepared(current,a.notes,route.hub,plan.day,pinned,original.sources);
           const relinks=revision(markdown)===plan.stage&&relinkPlan(a.notes,current,parseNote(target,markdown,''));
-          requireCheck(relinks,'CHECK_LINKS');
+          // Check every note to rewrite before the first write, so one note the
+          // engine may not change cannot leave another pointing at a missing path.
+          requireCheck(relinks&&relinks.every(path=>{
+            const n=a.notes.find(x=>x.path===path);
+            return n&&n.privacy&&!n.invalidPrivacy&&n.privacy.portability==='private'&&n.privacy.containsClientData===false&&
+              store.privateScopes.includes(n.privacy.scope)&&!managedNote(n)&&!hasProhibitedMaterial(n.markdown)&&
+              !store.work.active('note:'+path);
+          }),'CHECK_LINKS');
           const sources=original.sources;
           const stage=staged??await a.stage({path:job.path,expectedRevision:job.revision,
             markdown,sources,idempotencyKey:'stage-'+plan.nonce},guard,original.id);
