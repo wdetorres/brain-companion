@@ -99,3 +99,10 @@ test('a Changes heading inside a code example is left alone',async t=>{
   await f.as(async()=>f.store.updateMemory(await f.input(),'Agent'));
   const saved=await f.read();assert.ok(saved.includes(example));assert.match(saved.slice(saved.indexOf(example)+example.length),/^\n## Changes\n- \d{4}/);
 });
+
+test('a new change line goes after the whole last entry, details included',async t=>{
+  const f=await fixture(t),list='## Changes\n- first\n- second\n  detail\n\n  more detail\n  - nested\n\nRelated: [[Personal]]\n';
+  await writeFile(join(f.vault,plan),text+'\n'+list);
+  await f.as(async()=>f.store.updateMemory(await f.input(),'Agent'));
+  assert.match(await f.read(),/- second\n  detail\n\n  more detail\n  - nested\n- \d{4}-\d{2}-\d{2}: The start time moved [^\n]*\n\nRelated: \[\[Personal\]\]\n$/);
+});

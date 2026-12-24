@@ -37,7 +37,12 @@ function withChange(body:string,entry:string):string {
   const head=lines.findIndex((l,i)=>!code[i]&&/^## Changes\s*$/.test(l));
   if(head<0)return lines.join('\n')+'\n\n## Changes\n'+entry+'\n';
   let last=head;
-  for(let i=head+1;i<lines.length&&(code[i]||!/^#{1,6}\s/.test(lines[i]));i++)if(!code[i]&&lines[i].startsWith('- '))last=i;
+  for(let i=head+1;i<lines.length&&(code[i]||!/^#{1,6}\s/.test(lines[i]));i++){
+    // An entry keeps its indented details, also after a blank line, and any
+    // text that runs on directly below it.
+    const item=!code[i]&&/^[-*+]\s/.test(lines[i]),detail=last>head&&(/^\s+\S/.test(lines[i])||(!!lines[i].trim()&&last===i-1));
+    if(item||detail)last=i;
+  }
   lines.splice(last+1,0,entry);
   return lines.join('\n')+'\n';
 }
