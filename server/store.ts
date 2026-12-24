@@ -478,7 +478,7 @@ export class BrainStore {
     const selected=!best||staysLocal||hasProhibitedMaterial(query)?[]:this.index.rank(phrasings,{category,assessmentOnly:true}).map(r=>r.note).filter(n=>this.assessable(n)).slice(0,8).map(n=>this.visibleNote(n));
     const withLocal=(result:RecallResult):RecallResult=>{
       const local=this.localHits(phrasings,5,category,result.status==='assessed'?new Set(selected.map(n=>n.path)):undefined);
-      const warning=[result.warning,alternatives.length?undefined:rephraseHint(local),local.length?'The local matches were not reviewed. Inspect the relevant ones before answering, and prefer the notes listed under newer.':undefined].filter(Boolean).join(' ');
+      const warning=[result.warning,alternatives.length?undefined:rephraseHint(this.localHits(phrasings,1,category)),local.length?'The local matches were not reviewed. Inspect the relevant ones before answering, and prefer the notes listed under newer.':undefined].filter(Boolean).join(' ');
       return {...result,local,...(warning?{warning}:{})};
     };
     if(best&&!selected.length)return withLocal({notes:[],evidence:[],conflicts:[],excluded:0,status:'local',search:'Local search; nothing was sent for outside review'});

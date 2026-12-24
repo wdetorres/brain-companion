@@ -135,3 +135,16 @@ test('letter case and accents written differently are the same question',async t
   assert.deepEqual(await store.learnSearch({question:'ÄPFEL PREIS',forget:true},'tester'),{status:'forgotten'});
   assert.equal(store.index.lessons.all().length,0);
 });
+test('a lesson that shares only a common word does not lift its note for other subjects',async t=>{
+  const files:Record<string,string>={'fence.md':label+'# Garden fence\nPainted green.'};
+  for(let i=0;i<9;i++)files[`harbor-${i}.md`]=label+`# Harbor plan ${i}\nHarbor plan.`;
+  const {store}=await fixture(t,files);await store.learnSearch({question:'what is the garden plan',path:'fence.md'},'tester');
+  assert.match((await store.search('harbor plan'))[0].path,/^harbor/);assert.equal((await store.search('garden plan'))[0].path,'fence.md');
+});
+test('recall does not ask for other wordings when a reviewed note matched every word',async t=>{
+  const f=await fixture(t,{'03 Resources/Glossary.md':'# Molar glossary\nMolar words.'});f.store.close();
+  const probabilities={relevant:1,evidence:1} as any;
+  f.store=new BrainStore({vault:f.vault,data:join(f.vault,'../data'),writeMode:'inbox-first',judge:async()=>{throw Error('unused');},recallJudge:async()=>({route:'evidence',probabilities}) as any});
+  const good=await f.store.recall('molar glossary');assert.equal(good.evidence.length,1);assert.equal(good.warning,undefined);
+  assert.match((await f.store.recall('molar invoice')).warning!,/invoice/);
+});

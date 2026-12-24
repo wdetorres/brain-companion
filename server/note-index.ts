@@ -106,13 +106,13 @@ export class NoteIndex {
   }
   // A word that a past question taught counts for its note about as much as the
   // same word in a tag, and little when the note already says it. How rare the
-  // word is comes from the notes alone, so lessons never change other scores.
+  // word is comes from the notes alone, on the same scale as bm25, so lessons never change other scores.
   private addLessons(rows:{path:string;note:Note;score:number}[],words:string[],fits:(n:Note)=>boolean){
     const byPath=new Map(rows.map(r=>[r.path,r]));
     for(const word of words){
       const taught=this.lessons.matching(word);if(!taught.length)continue;
       const says=new Set((this.db.prepare('SELECT path FROM note_fts WHERE note_fts MATCH ?').all('"'+word+'"') as {path:string}[]).map(r=>r.path));
-      const rarity=Math.max(.01,Math.log((this.cache.size-says.size+.5)/(says.size+.5)));
+      const rarity=Math.max(1e-6,Math.log((this.cache.size-says.size+.5)/(says.size+.5)));
       for(const path of taught){
         const note=this.cache.get(path)?.note;if(!note||!fits(note))continue;
         let row=byPath.get(path);if(!row){row={path,note,score:0};rows.push(row);byPath.set(path,row);}
