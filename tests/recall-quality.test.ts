@@ -117,3 +117,13 @@ test('the search tool accepts phrasings and returns excerpts without the raw fil
   const hits=JSON.parse(r.result.content[0].text);
   assert.equal(hits[0].path,'02 Areas/Personal/piano-lessons.md');assert.ok(!('markdown' in hits[0]));assert.equal(hits[0].confidence,undefined);
 });
+
+test('a match by file name alone still shows how the note opens',async t=>{
+  const {store}=await fixture(t,{'02 Areas/Personal/lighthouse-visit.md':'# Summer day\n\n'+'We walked along the shore. '.repeat(40)+'\n\n'+'Then we ate lunch. '.repeat(50)});
+  const [hit]=await store.search('lighthouse');
+  assert.match(hit.body,/^# Summer day\n\nWe walked/);assert.equal(hit.body.length,1500);
+});
+test('an example inside a code block does not count as an update',async t=>{
+  const {store}=await fixture(t,{'A.md':'# Harbor plan\nHarbor.','B.md':'# Harbor guide\n```md\nUpdates [[A]]\n```\nHarbor.'});
+  assert.ok((await store.search('harbor')).every(h=>!h.newer.length));
+});

@@ -23,8 +23,9 @@ export function folderFor(path:string):string {
   const first=path.split('/')[0].replace(/^\d+[\s._-]*/,'').toLowerCase();
   return first.startsWith('project')?'projects':first.startsWith('area')?'areas':first.startsWith('resource')?'resources':first.startsWith('archive')?'archives':first.startsWith('inbox')?'inbox':first.startsWith('_')?'system':'brain';
 }
+const withoutCode=(body:string)=>body.replace(/```[\s\S]*?```/g,'').replace(/~~~[\s\S]*?~~~/g,'').replace(/`[^`\n]*`/g,'');
 export function rawLinks(body:string):string[] {
-  const clean=body.replace(/```[\s\S]*?```/g,'').replace(/~~~[\s\S]*?~~~/g,'').replace(/`[^`\n]*`/g,'');
+  const clean=withoutCode(body);
   return [...clean.matchAll(/!?\[\[([^\]|]+)(?:\|[^\]]*)?\]\]|(?<!!)\[[^\]]*\]\(([^\s)]+)(?:\s+"[^"]*")?\)/g)].map(m=>(m[1]||m[2]).split('#')[0]).filter(v=>v&&!/^[a-z][a-z\d+.-]*:/i.test(v));
 }
 // Notes say how they relate to older ones in two ways: explicit front matter
@@ -87,7 +88,7 @@ export function parseNote(path:string, markdown:string, modifiedAt:string):Note 
   const assessmentAllowed = eligible && meta.contains_client_data !== true && ['','normal','public','personal'].includes(sensitivity) && ['', 'portable'].includes(portability) && (!/^(work|client)/.test(scope) || portability === 'portable');
   const words=(value:unknown)=>(Array.isArray(value)?value:[value]).filter((v):v is string=>typeof v==='string'&&!!v.trim()).slice(0,40);
   const relations={replaces:linkTargets(meta.supersedes),replacedBy:linkTargets(meta.superseded_by),
-    updates:body.split('\n').map(line=>line.match(updatePhrase)?.[1].trim()).filter((v):v is string=>!!v).slice(0,20)};
+    updates:withoutCode(body).split('\n').map(line=>line.match(updatePhrase)?.[1].trim()).filter((v):v is string=>!!v).slice(0,20)};
   const type=String(meta.type??'').trim().toLowerCase();
   const about={asOf:dayOf(meta.updated,meta.source_date,meta.created),status:typeof meta.status==='string'?meta.status.slice(0,64):undefined,
     confidence:typeof meta.confidence==='string'?meta.confidence.slice(0,64):undefined,index:['index','hub'].includes(type)||undefined,

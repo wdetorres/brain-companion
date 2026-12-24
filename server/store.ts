@@ -436,13 +436,13 @@ export class BrainStore {
     const parts:string[]=[];for(const path of ['BRAIN.md','AGENTS.md','CONTEXT.md','PARA.md']){const text=await readOptional(await safePath(this.vault,path));if(text!==null){if(Buffer.byteLength(text)>65536)throw Error('Policy is too large; inspect its file directly');parts.push('# '+path+'\n\n'+text);}}return parts.join('\n\n')||'No vault-specific policy files are present. Follow brain://guide and the owner-authorized scope.';});}
   private visibleNote(n:Note){
     if(!this.principal)return n;
-    const links=n.links.filter(path=>{
+    const visible=(paths:string[]|undefined)=>paths?.filter(path=>{
       if(isManagedMemory(path))return false;
       if(!this.hasGovernedRecords)return true;
       const row=this.db.prepare('SELECT payload FROM note_index WHERE path=?').get(path);
       return !!row&&this.readable(JSON.parse(String(row.payload)));
     });
-    return {...n,links};
+    return {...n,links:visible(n.links)!,replaces:visible(n.replaces),replacedBy:visible(n.replacedBy),updates:visible(n.updates)};
   }
   search(query:string,limit=12,category?:MemoryCategory,alternatives:string[]=[]):Promise<SearchHit[]>{return this.exclusive(async()=>{
     await this.index.refresh();

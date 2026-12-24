@@ -85,8 +85,10 @@ export class NoteIndex {
     // The move budget ends the loop even if two notes claim to update each other.
     for(let i=0,moves=0;i<order.length;i++){
       // Only close neighbours move, so a weak match cannot ride on an old note.
-      const at=order.findIndex((path,j)=>j>i&&j<=i+5&&(newer.get(order[i])??[]).some(x=>x.path===path));
-      if(at>0&&moves++<order.length){const [path]=order.splice(at,1);order.splice(i,0,path);i--;}
+      const later=newer.get(order[i]);
+      if(!later)continue;
+      const at=order.slice(i+1,i+6).findIndex(path=>later.some(x=>x.path===path))+i+1;
+      if(at>i&&moves++<order.length){const [path]=order.splice(at,1);order.splice(i,0,path);i--;}
     }
     return order.map(path=>({note:this.cache.get(path)!.note,newer:(newer.get(path)??[]).filter(x=>!allow||allow(this.cache.get(x.path)!.note))}));
   }

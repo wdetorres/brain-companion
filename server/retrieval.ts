@@ -82,5 +82,7 @@ export function passageFrom(marked:string,size:number):string {
   }
   for(const i of best){take(i+1);take(i-1);}
   const order=[...chosen].sort((a,b)=>a-b);
+  // Matched only by its title, file name or an alias: show how it opens.
+  if(!best.length)return clean(marked).slice(0,size);
   return clean(order.map((line,k)=>(k&&line!==order[k-1]+1?'…\n':'')+lines[line]).join('\n'));
 }
