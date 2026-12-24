@@ -12,6 +12,7 @@ import { relatedNotes, shortlist } from './retrieval.ts';
 import { folderFor, parseNote, revision, safePath } from './vault.ts';
 import { NoteIndex } from './note-index.ts';
 import { WorkQueue } from './work.ts';
+import { correctedMarkdown } from './correction.ts';
 import { createNoteFile, promotionLinkChanges, relinkMarkdown, undoLinkChanges, readOptional, syncDirectory } from './promotion.ts';
 import { categories } from '../src/shared.ts';
 import type { FilingResult, Source, WorkItem, BrainSnapshot, Judge, Note, Operation, RememberInput, RecallJudge, ConnectionJudge, Connection, MemoryCategory, RecallResult, RecallHit, SearchHit, AssessMemoryInput, Assessment, AssessmentNote, WriteAssessor } from '../src/shared.ts';
@@ -26,6 +27,13 @@ export const assessMemorySchema=candidateSchema.extend({intent:z.enum(['capture'
   .refine(v=>v.intent==='promote'?!!v.sourcePath&&!!v.expectedRevision:!v.sourcePath,'Only promotion requires a source path and revision')
   .refine(v=>v.sources.some(s=>!!s.excerpt?.trim()),'Assessment requires a verified source excerpt');
 export const undoMemorySchema=z.object({operationId:z.string().min(1).max(128),expectedRevision:safeRevision.min(1),reason:z.string().trim().min(1).max(1000),idempotencyKey:z.string().min(8).max(128)}).strict();
+export const updateMemorySchema=z.object({
+  path:z.string().min(1).max(512),expectedRevision:safeRevision.min(1),
+  edits:z.array(z.object({find:z.string().min(1).max(20000),replace:z.string().max(20000)}).strict()).max(20).default([]),
+  supersededBy:z.string().min(1).max(512).optional(),
+  reason:z.string().trim().min(1).max(300),
+  sources:candidateSchema.shape.sources,idempotencyKey:z.string().min(8).max(128)
+}).strict().refine(v=>v.edits.length||v.supersededBy,'Supply edits, supersededBy or both');
 export class BrainStore {
   readonly db:DatabaseSync; readonly vault:string; readonly judge:Judge; readonly accept:Set<string>;
   readonly index:NoteIndex;
@@ -607,6 +615,41 @@ export class BrainStore {
     const result=await (principal?this.asPrincipal(principal,save):save());
     guard();original.resolution={actor,at:new Date().toISOString(),reason:input.reason,operationId:result.id};this.save(original);if(job)this.work.resolve(job,'done','Reviewed; see operation '+result.id);return result;
   });}
+  // Corrects a filed note in place. The service, not the caller, renders the
+  // result, so labels, sources and untouched text cannot change by accident.
+  updateMemory(raw:z.input<typeof updateMemorySchema>,actor:string):Promise<Operation>{return this.exclusive(async()=>{
+    const input=updateMemorySchema.parse(raw),fingerprint=revision(JSON.stringify(input));
+    if(this.intakePolicy||hasProhibitedMaterial(input.reason)||hasProhibitedMaterial(input.idempotencyKey)||isManagedMemory(input.path))throw new RetentionDenied();
+    const target=await safePath(this.vault,input.path,true);
+    if(isCaptureInbox(input.path))throw Error('This note is still waiting to be filed. Save a new note that opens with "Updates [[note name]]" instead');
+    if(!['projects','areas','resources'].includes(folderFor(input.path)))throw Error('Only notes in Projects, Areas or Resources can be updated');
+    const existing=this.db.prepare('SELECT payload,fingerprint FROM operations WHERE idem=?').get(input.idempotencyKey);
+    if(existing){
+      if(existing.fingerprint!==fingerprint)throw Error('Idempotency key reused with different content');
+      const op:Operation=JSON.parse(String(existing.payload));this.assertRetry(op);
+      if(op.status==='pending')await this.scan();
+      return this.operationRecord(op.id)!;
+    }
+    const notes=await this.scan(),current=notes.find(n=>n.path===input.path);
+    if(!current||!this.readable(current))throw Error('Note not found');
+    if(current.revision!==input.expectedRevision)throw Error('The note changed since you read it. Inspect it again and resubmit');
+    if(!this.accept.has('update'))throw Error('Updates are not enabled');
+    if(this.filingUnfinished(input.path))throw Error('Filing of this note is still finishing. Try again after the next filing run');
+    const newer=input.supersededBy===undefined?undefined:notes.find(n=>n.path===input.supersededBy);
+    if(input.supersededBy!==undefined&&(!newer||newer.path===input.path||!this.readable(newer)||/[%\[\]#|\r\n"\\]/.test(newer.path)))throw Error('supersededBy must be another existing note');
+    const now=new Date().toISOString();
+    const markdown=correctedMarkdown(current,{edits:input.edits,newer:newer?.path,reason:input.reason,source:input.sources[0],at:new Date(now)});
+    const proposed=this.assertCandidate({path:input.path,markdown,sources:input.sources,expectedRevision:input.expectedRevision,idempotencyKey:input.idempotencyKey},true);
+    if(Buffer.byteLength(markdown)>131072)throw Error('Note exceeds 128 KiB');
+    this.assertTransition(current,proposed,input.sources,true);
+    if(undoLinkChanges(notes,[{path:input.path,before:current.markdown,after:markdown}]).length)throw Error('This edit would break links from other notes. Keep the title those links use');
+    const op:Operation={id:randomUUID(),path:input.path,actor,at:now,status:'needs_attention',reason:'Update retained',category:proposed.category||current.category,before:current.markdown,proposed:markdown,sources:input.sources,expectedRevision:input.expectedRevision};
+    return this.apply(op,target,input.expectedRevision,()=>{this.save(op,input.idempotencyKey,fingerprint);return op;});
+  });}
+  private filingUnfinished(path:string){
+    if(!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inbox_filing'").get())return false;
+    return !!this.db.prepare("SELECT 1 FROM inbox_filing WHERE plan IS NOT NULL AND json_extract(plan,'$.target')=?").get(path);
+  }
   remember(raw:RememberInput,actor:string):Promise<Operation>{return this.exclusive(()=>this.rememberUnlocked(raw,actor));}
   undoMemory(raw:z.infer<typeof undoMemorySchema>,actor:string):Promise<Operation>{return this.exclusive(async()=>{
     const input=undoMemorySchema.parse(raw),fingerprint=revision(JSON.stringify(input));
