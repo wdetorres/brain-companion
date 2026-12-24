@@ -42,7 +42,11 @@ test('an internal note becomes normal only when every note it links is normal',a
   await assert.rejects(relabel('normal'),/links 1 note\(s\) that are not normal/);
   assert.equal((await store.inspect(hub)).privacy?.sensitivity,'internal');
   await writeFile(join(store.vault,linked),head('normal')+'# Linked\n');
-  assert.equal((await relabel('normal','relabel-normal-2')).status,'applied');
+  const retry=await relabel('normal','relabel-normal-2');
+  assert.equal(retry.status,'applied');
+  // An exact retry returns the same change.
+  const again=await store.asPrincipal(owner,()=>store.relabelMemory({path:hub,expectedRevision:(retry as any).expectedRevision,sensitivity:'normal',reason:'Owner asked',sources,idempotencyKey:'relabel-normal-2'},'client'));
+  assert.equal(again.id,retry.id);
   assert.equal((await store.inspect(hub)).privacy?.sensitivity,'normal');
 });
 test('private labels, unknown targets, other people and the same label are refused',async t=>{
@@ -55,4 +59,11 @@ test('private labels, unknown targets, other people and the same label are refus
   const note=await store.inspect(hub);
   await assert.rejects(store.asPrincipal(owner,()=>store.relabelMemory({path:hub,expectedRevision:note.revision,
     sensitivity:'private' as 'internal',reason:'Owner asked',sources,idempotencyKey:'relabel-private'},'client')));
+});
+test('a link in the front matter also keeps a note from becoming normal',async t=>{
+  const {store,relabel}=await setup(t,'internal','# Demo\nNo body links.\n');
+  const text=await readFile(join(store.vault,hub),'utf8');
+  await writeFile(join(store.vault,hub),text.replace('type: project\n','type: project\nsuperseded_by: "[[Linked]]"\n'));
+  await writeFile(join(store.vault,linked),head('internal')+'# Linked\n');
+  await assert.rejects(relabel('normal'),/not normal/);
 });

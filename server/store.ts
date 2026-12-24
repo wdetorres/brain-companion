@@ -6,10 +6,10 @@ import { mkdir, readFile, rename, open, unlink, stat, link } from 'node:fs/promi
 import { resolve, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { connectionMarkdown } from '../src/links.ts';
+import { connectionMarkdown, createNoteResolver } from '../src/links.ts';
 import { questionVersion } from './jev.ts';
 import { relatedNotes, shortlist } from './retrieval.ts';
-import { folderFor, parseNote, revision, safePath } from './vault.ts';
+import { folderFor, parseNote, rawLinks, revision, safePath } from './vault.ts';
 import { NoteIndex } from './note-index.ts';
 import { WorkQueue } from './work.ts';
 import { correctedMarkdown } from './correction.ts';
@@ -700,7 +700,12 @@ export class BrainStore {
     // A normal note must not name stricter notes, or a reader of normal notes
     // learns those names. Links into this note need no change either way.
     if(input.sensitivity==='normal'){
-      const stricter=current.links.filter(p=>{const n=notes.find(x=>x.path===p);return n&&n.privacy?.sensitivity!=='normal';});
+      // Front matter names notes too (supersedes, superseded_by, parent), so
+      // every wiki link in the whole file counts, not only body links.
+      const resolve=createNoteResolver(notes);
+      const named=new Set([...current.links,...(current.replaces??[]),...(current.replacedBy??[]),...(current.updates??[]),
+        ...rawLinks(current.markdown).map(raw=>resolve(current.path,raw)).filter((p):p is string=>!!p&&p!==current.path)]);
+      const stricter=[...named].filter(p=>{const n=notes.find(x=>x.path===p);return n&&n.privacy?.sensitivity!=='normal';});
       if(stricter.length)throw Error('This note links '+stricter.length+' note(s) that are not normal, such as '+stricter[0]+'. Remove those links first');
     }
     if(undoLinkChanges(notes,[{path:input.path,before:current.markdown,after:markdown}]).length)throw Error('This change would break links from other notes');
