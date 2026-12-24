@@ -6,7 +6,7 @@ import {filingAuth,probeFilingModel} from './claude-auth.ts';
 import {ClaudeFiling,validFilingModel} from './claude-filing.ts';
 import {inputLimit,outputLimit} from './filing-context.ts';
 import {InboxFiling,withExtraRoutes} from './inbox-filing.ts';
-import {FilingWorker} from './filing-worker.ts';
+import {FilingWorker,dayKey} from './filing-worker.ts';
 import {routesSchema} from './filing-rules.ts';
 import {Intake} from './intake.ts';
 import {registerMemory} from './mcp-memory.ts';
@@ -23,6 +23,20 @@ export function providerSettings(env:NodeJS.ProcessEnv){
   if(env.FILING_MODEL===sonnet56&&(rates[1]<2||rates[2]<10))return {};
   return {model:env.FILING_MODEL,
     monthlyUsd:rates[0],inputUsdPerMillion:rates[1],outputUsdPerMillion:rates[2]};
+}
+
+// Every server that can be taught checks its lessons, with or without automatic
+// filing. The half hour lets a 02:00 filing pass move its notes first.
+export function startSearchCheck(store:BrainStore){
+  const controller=new AbortController();let running:Promise<void>|undefined;
+  const tick=()=>{
+    running??=store.checkSearch(dayKey(new Date(Date.now()-30*60_000)),controller.signal)
+      .then(check=>{if(check)console.info(JSON.stringify({event:'brain_search_check',...check}));})
+      .catch(()=>console.warn('Search check interrupted')).finally(()=>{running=undefined;});
+  };
+  tick();
+  const timer=setInterval(tick,61000).unref();
+  return async()=>{clearInterval(timer);controller.abort();await running;};
 }
 
 export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,auth?:DatabaseSync){

@@ -1,5 +1,5 @@
 import { migrateServiceLedger } from './upgrade-ledger.ts';
-import { startMemoryRuntime } from './memory-runtime.ts';
+import { startMemoryRuntime, startSearchCheck } from './memory-runtime.ts';
 import { protectUpgrade, inventory } from './migration.ts';
 import { intakePolicySchema } from './policy.ts';
 import { validateRuntimeConfig, authConfig } from './config.ts';
@@ -48,6 +48,7 @@ const allowPrivatePersonalStorage=process.env.BRAIN_ALLOW_PRIVATE_PERSONAL_STORA
 const store = live ? new BrainStore({ vault, intakePolicy, allowPrivateSynthesis, privateScopes:process.env.BRAIN_PRIVATE_SCOPES?.split(',').map(s=>s.trim()), data: resolve(process.env.STATE_PATH || 'data/state'), judge: createJevJudge(process.env.JEV_API_KEY || '', process.env.JEV_MODEL || 'jev-latest'), writeAssessor:createWriteAssessor(process.env.JEV_API_KEY,process.env.JEV_MODEL), recallJudge: createRecallJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), connectionJudge: createConnectionJudge(process.env.JEV_API_KEY, process.env.JEV_MODEL), accept: accepted,writeMode,allowPrivatePersonalStorage }) : undefined;
 if(store && upgrade)console.info(JSON.stringify({event:'brain_inventory',...inventory(store.db)}));
 const stopMemory=store?await startMemoryRuntime(store,process.env,authDb):async()=>{};
+const stopSearchCheck=store?startSearchCheck(store):async()=>{};
 const security = createSecurityGuard({report: summary => console.info(JSON.stringify(summary))});
 const securityTimer = live ? setInterval(security.flush,60_000).unref() : undefined;
 const handle = store && auth ? createHandler(store, { auth, bridgeKey, security }) : async () => json({ error: 'The private brain service is not configured yet.' }, 503);
@@ -83,5 +84,5 @@ const server = createServer(async (req, res) => {
 server.requestTimeout = 30000;
 server.headersTimeout = 15000;
 server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`Brain listening on port ${port}; ${live ? 'private API enabled' : 'demo only at /demo'}`));
-async function shutdown() { stopSync(); await stopMemory(); if(securityTimer)clearInterval(securityTimer); server.close(() => { security.flush(); if (store) void store.exclusive(async () => { store.close(); authDb?.close(); }); }); }
+async function shutdown() { stopSync(); await stopMemory(); await stopSearchCheck(); if(securityTimer)clearInterval(securityTimer); server.close(() => { security.flush(); if (store) void store.exclusive(async () => { store.close(); authDb?.close(); }); }); }
 process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);

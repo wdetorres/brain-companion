@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { connectionMarkdown, createNoteResolver } from '../src/links.ts';
 import { questionVersion } from './jev.ts';
-import { relatedNotes, shortlist } from './retrieval.ts';
+import { rephraseHint, relatedNotes, shortlist } from './retrieval.ts';
+import type { SearchCheck } from './search-lessons.ts';
 import { folderFor, parseNote, rawLinks, revision, safePath } from './vault.ts';
 import { NoteIndex } from './note-index.ts';
 import { WorkQueue } from './work.ts';
@@ -34,6 +35,8 @@ export const updateMemorySchema=z.object({
   reason:z.string().trim().min(1).max(300),
   sources:candidateSchema.shape.sources,idempotencyKey:z.string().min(8).max(128)
 }).strict().refine(v=>v.edits.length||v.supersededBy,'Supply edits, supersededBy or both');
+export const learnSearchSchema=z.object({question:z.string().trim().min(3).max(500),path:z.string().min(1).max(512).optional(),forget:z.boolean().default(false)})
+  .strict().refine(v=>v.forget!==!!v.path,'Supply the path of the note that answers, or forget');
 // Only these two labels trade places. Private and high labels never change.
 const swappable=['normal','internal'] as const;
 export const relabelMemorySchema=z.object({
@@ -260,9 +263,9 @@ export class BrainStore {
     if(this.hasGovernedRecords&&!this.intakePolicy)this.intakePolicy={version:'policy-missing',grants:[]};
     this.db.exec('CREATE TABLE IF NOT EXISTS connections (id TEXT PRIMARY KEY, payload TEXT NOT NULL)');
     this.db.exec('CREATE TABLE IF NOT EXISTS assessments (id TEXT PRIMARY KEY, idem TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, payload TEXT NOT NULL, progress TEXT NOT NULL DEFAULT \'{}\')');this.writeAssessor=options.writeAssessor;
-    if(this.db.prepare('SELECT value FROM metadata WHERE key=?').get('noteParserVersion')?.value!=='7'){
+    if(this.db.prepare('SELECT value FROM metadata WHERE key=?').get('noteParserVersion')?.value!=='8'){
       this.db.exec('DROP TABLE IF EXISTS note_index; DROP TABLE IF EXISTS note_fts');
-      this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('noteParserVersion','7');
+      this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('noteParserVersion','8');
     }
     this.index=new NoteIndex(this.db,this.vault);
     this.work=new WorkQueue(this.db);
@@ -454,7 +457,7 @@ export class BrainStore {
     if(this.principal)return this.exclusive(async()=>{
       const notes=(await this.index.refresh()).filter(n=>this.readable(n));
       const status=this.statusFrom(notes);
-      return this.hasGovernedRecords?{...status,work:[],index:{parsedThisRefresh:0}}:status;
+      return this.hasGovernedRecords?{...status,work:[],index:{parsedThisRefresh:0}}:{...status,...this.searchCheckView(notes)};
     });
     await this.syncReady;if(this.syncView)return this.syncView.status;return this.exclusive(async()=>this.statusFrom(await this.scan()));}
   policy(){return this.exclusive(async()=>{
@@ -468,7 +471,7 @@ export class BrainStore {
       const row=this.db.prepare('SELECT payload FROM note_index WHERE path=?').get(path);
       return !!row&&this.readable(JSON.parse(String(row.payload)));
     });
-    return {...n,links:visible(n.links)!,replaces:visible(n.replaces),replacedBy:visible(n.replacedBy),updates:visible(n.updates)};
+    return {...n,links:visible(n.links)!,replaces:visible(n.replaces),replacedBy:visible(n.replacedBy),updates:visible(n.updates),updatedBy:visible(n.updatedBy)};
   }
   search(query:string,limit=12,category?:MemoryCategory,alternatives:string[]=[]):Promise<SearchHit[]>{return this.exclusive(async()=>{
     await this.index.refresh();
@@ -476,19 +479,22 @@ export class BrainStore {
   });}
   private localHits(phrasings:string[],limit:number,category?:MemoryCategory,skip?:Set<string>):SearchHit[]{
     const ranked=this.index.rank(phrasings,{category,allow:n=>this.readable(n)}).filter(r=>!skip?.has(r.note.path)).slice(0,limit);
-    return this.index.present(ranked,phrasings,1500).map(({relations,replaces,replacedBy,updates,...hit})=>({...hit,links:this.visibleNote(hit).links}));
+    return this.index.present(ranked,phrasings,1500).map(({relations,replaces,replacedBy,updates,updatedBy,...hit})=>({...hit,links:this.visibleNote(hit).links}));
   }
   // Private notes never leave the server, so they come back as local matches
   // beside the reviewed evidence. When the best match is private, the question
   // is most likely about private context and stays on the server as well.
-  recall(query:string,category?:MemoryCategory):Promise<RecallResult>{return this.exclusive(async()=>{
+  recall(query:string,category?:MemoryCategory,alternatives:string[]=[]):Promise<RecallResult>{return this.exclusive(async()=>{
     z.string().trim().min(1).max(1000).parse(query);if(category)z.enum(categories).parse(category);
     await this.index.refresh();
-    const best=this.index.rank([query],{category,allow:n=>this.readable(n)})[0]?.note;
-    const selected=!best||!this.assessable(best)||hasProhibitedMaterial(query)?[]:this.index.search(query,-1,category,true).filter(n=>this.assessable(n)).slice(0,8).map(n=>this.visibleNote(n));
+    const phrasings=[query,...alternatives];
+    // Other phrasings can only keep more on the server, never send more out.
+    const top=(asked:string[])=>this.index.rank(asked,{category,allow:n=>this.readable(n)})[0]?.note;
+    const best=top(phrasings),staysLocal=[best,alternatives.length?top([query]):best].some(n=>n&&!this.assessable(n));
+    const selected=!best||staysLocal||hasProhibitedMaterial(query)?[]:this.index.rank(phrasings,{category,assessmentOnly:true}).map(r=>r.note).filter(n=>this.assessable(n)).slice(0,8).map(n=>this.visibleNote(n));
     const withLocal=(result:RecallResult):RecallResult=>{
-      const local=this.localHits([query],5,category,result.status==='assessed'?new Set(selected.map(n=>n.path)):undefined);
-      const warning=[result.warning,local.length?'The local matches were not reviewed. Inspect the relevant ones before answering, and prefer the notes listed under newer.':undefined].filter(Boolean).join(' ');
+      const local=this.localHits(phrasings,5,category,result.status==='assessed'?new Set(selected.map(n=>n.path)):undefined);
+      const warning=[result.warning,alternatives.length?undefined:rephraseHint(this.localHits(phrasings,1,category)),local.length?'The local matches were not reviewed. Inspect the relevant ones before answering, and prefer the notes listed under newer.':undefined].filter(Boolean).join(' ');
       return {...result,local,...(warning?{warning}:{})};
     };
     if(best&&!selected.length)return withLocal({notes:[],evidence:[],conflicts:[],excluded:0,status:'local',search:'Local search; nothing was sent for outside review'});
@@ -505,6 +511,63 @@ export class BrainStore {
     const result:RecallResult={notes:evidence.map(h=>h.note),evidence,conflicts,excluded:hits.length-evidence.length-conflicts.length,status:'assessed',search:'Keyword shortlist + Jev evidence review',...(conflicts.length?{warning:'Conflicting evidence found. Address these conflicts and preserve dates/scope before answering.'}:{})};
     if(this.recallCache.size>=100)this.recallCache.delete(this.recallCache.keys().next().value!);this.recallCache.set(key,{at:Date.now(),result});return withLocal(result);
   });}
+  // Teaches search from a miss: the question, as first asked, leads to
+  // the note that answered it and joins the nightly check.
+  learnSearch(raw:z.input<typeof learnSearchSchema>,actor:string){return this.exclusive(async()=>{
+    const {question,path,forget}=learnSearchSchema.parse(raw);
+    if(this.intakePolicy||hasProhibitedMaterial(question))throw new RetentionDenied();
+    const notes=await this.index.refresh(),lessons=this.index.lessons;
+    if(forget){
+      const known=lessons.find(question),taught=known&&notes.find(n=>n.path===known.path);
+      const forgotten=!!known&&(!taught||this.readable(taught))&&lessons.forget(known.question);
+      if(forgotten)await this.index.refresh();
+      return {status:forgotten?'forgotten':'unknown'};
+    }
+    const note=notes.find(n=>n.path===path);
+    if(!note||!this.readable(note))throw Error('Note not found');
+    if(note.folder==='system'||note.index)throw Error('Teach the note that holds the answer, not a navigation or system page');
+    const before=this.lessonRank(question,note.path);
+    lessons.teach(question,note.path,actor);await this.index.refresh();
+    const newer=this.index.rank([question],{allow:n=>this.readable(n)}).find(r=>r.note.path===path)?.newer??[];
+    return {status:'learned',before,now:this.lessonRank(question,note.path),...(newer.length?{warning:'A newer note updates this one: '+newer.map(n=>n.path).join(', ')+'. Teach that note if it holds the current answer.'}:{})};
+  });}
+  // Position of the taught note for a question, or null outside the first twenty.
+  private lessonRank(question:string,path:string,plain=false):number|null{
+    const at=this.index.rank([question],{plain}).slice(0,20).findIndex(r=>r.note.path===path);
+    return at<0?null:at+1;
+  }
+  // Asks every taught question again, with and without what was taught. Runs on
+  // the server without a model; each question takes its own turn in the queue.
+  async checkSearch(day:string,signal?:AbortSignal):Promise<SearchCheck|undefined>{
+    if(this.closed||this.lastSearchCheck()?.day===day||!this.index.lessons.all().length)return;
+    const at=new Date().toISOString(),totals={first:0,topFive:0},without={first:0,topFive:0};let questions=0;
+    const count=(sum:typeof totals,rank:number|null)=>{if(rank===1)sum.first++;if(rank!==null&&rank<=5)sum.topFive++;};
+    const present=await this.exclusive(async()=>new Set((await this.index.refresh()).map(n=>n.path)));
+    for(const lesson of this.index.lessons.all()){
+      if(signal?.aborted)return;
+      if(!present.has(lesson.path))continue;
+      await this.exclusive(async()=>{
+        const rank=this.lessonRank(lesson.question,lesson.path),plain=this.lessonRank(lesson.question,lesson.path,true);
+        this.index.lessons.record(lesson.id,rank,plain,at);count(totals,rank);count(without,plain);questions++;
+      });
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+    const check:SearchCheck={at,questions,...totals,withoutLessons:without};
+    this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('searchCheck',JSON.stringify({day,...check}));
+    return check;
+  }
+  private lastSearchCheck():(SearchCheck&{day:string})|undefined{
+    const row=this.db.prepare('SELECT value FROM metadata WHERE key=?').get('searchCheck');
+    return row&&JSON.parse(String(row.value));
+  }
+  // What the last check found, with the questions that still miss.
+  private searchCheckView(notes:Note[]){
+    const last=this.lastSearchCheck();if(!last)return {};
+    const {day,...check}=last,byPath=new Map(notes.map(n=>[n.path,n]));
+    const missed=this.index.lessons.all().filter(l=>l.checked===check.at&&(l.rank===null||l.rank>5)&&byPath.has(l.path)&&this.readable(byPath.get(l.path)!))
+      .slice(0,10).map(l=>({question:l.question,path:l.path,rank:l.rank}));
+    return {searchCheck:{...check,missed}};
+  }
   suggestConnections(path:string):Promise<Connection[]>{return this.exclusive(async()=>{
     await safePath(this.vault,path,true);if(!this.connectionJudge)throw Error('Jev is not configured');
     const notes=await this.scan(),source=notes.find(n=>n.path===path);if(!source)throw Error('Page not found');if(!this.assessable(source))throw Error('This note is excluded from external assessment');

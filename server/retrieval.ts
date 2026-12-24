@@ -86,3 +86,10 @@ export function passageFrom(marked:string,size:number):string {
   if(!best.length)return clean(marked).slice(0,size);
   return clean(order.map((line,k)=>(k&&line!==order[k-1]+1?'…\n':'')+lines[line]).join('\n'));
 }
+// Search matches words. When the best hit lacks some of them, the note may use
+// other ones, so tell the caller to rephrase before it gives up.
+export function rephraseHint(hits:{missing:string[]}[]):string|undefined {
+  if(hits.length&&!hits[0].missing.length)return;
+  const lacking=hits[0]?.missing.slice(0,5).join(', ');
+  return `Search matches words, not meaning, and ${lacking?'the best match lacks: '+lacking:'nothing matched'}. Before you conclude anything, search again with alternatives: 2 or 3 other ways the note could put it.`;
+}

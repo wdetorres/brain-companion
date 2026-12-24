@@ -2,12 +2,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import { lstat } from 'node:fs/promises';
 import type { MemoryCategory, Note, SearchHit } from '../src/shared.ts';
 import { attention, passageFrom, queryWords, titleWords } from './retrieval.ts';
+import { SearchLessons } from './search-lessons.ts';
 import { readVault, safePath, noteSignature, type CachedNote } from './vault.ts';
 
 export class NoteIndex {
   private db:DatabaseSync; private vault:string;
   private cache=new Map<string,CachedNote>();
   private ready=false;
+  readonly lessons:SearchLessons;
   lastReadCount=0;
   generation=0;
   constructor(db:DatabaseSync,vault:string) {
@@ -15,6 +17,7 @@ export class NoteIndex {
     db.exec(`CREATE TABLE IF NOT EXISTS note_index(path TEXT PRIMARY KEY, signature TEXT NOT NULL, payload TEXT NOT NULL);
       CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(path UNINDEXED,title,body,extra,tokenize='porter unicode61');
       CREATE TABLE IF NOT EXISTS note_categories(path TEXT PRIMARY KEY,revision TEXT NOT NULL,category TEXT NOT NULL);`);
+    this.lessons=new SearchLessons(db);
     for(const row of db.prepare('SELECT * FROM note_index').all() as {path:string;signature:string;payload:string}[])
       this.cache.set(row.path,{signature:row.signature,note:JSON.parse(row.payload)});
   }
@@ -50,8 +53,9 @@ export class NoteIndex {
         this.db.prepare('DELETE FROM note_fts WHERE path=?').run(path);
         this.db.prepare('DELETE FROM note_categories WHERE path=?').run(path);
       }
+      this.lessons.apply(this.cache,before.size!==this.cache.size||[...this.cache.keys()].some(path=>!before.has(path)));
       this.db.exec('COMMIT');
-    }catch(e){this.db.exec('ROLLBACK');this.cache=before;throw e;}
+    }catch(e){this.db.exec('ROLLBACK');this.cache=before;this.lessons.reset();throw e;}
     const categories=new Map((this.db.prepare('SELECT * FROM note_categories').all() as {path:string;revision:string;category:MemoryCategory}[]).map(r=>[r.path,r]));
     for(const n of notes){const category=categories.get(n.path);if(!n.category&&category?.revision===n.revision)n.category=category.category;}
     this.generation++;this.ready=true;return notes;
@@ -62,26 +66,34 @@ export class NoteIndex {
   }
   // Orders matches for one question, asked in one or more phrasings. Common
   // words are ignored, navigation pages and old records rank lower, and a note
-  // that a newer one updates never sits above that newer note.
-  rank(phrasings:string[],options:{category?:MemoryCategory;assessmentOnly?:boolean;allow?:(n:Note)=>boolean}={}):RankedNote[] {
+  // that a newer one updates never sits above that newer note. Plain ranking
+  // leaves out what past questions taught, to show how search does without it.
+  rank(phrasings:string[],options:{category?:MemoryCategory;assessmentOnly?:boolean;allow?:(n:Note)=>boolean;plain?:boolean}={}):RankedNote[] {
     const queries=phrasings.map(queryWords).filter(words=>words.length);
     if(!queries.length)return [];
-    const {category,assessmentOnly,allow}=options;
+    const {category,assessmentOnly,allow,plain}=options;
     const select=this.db.prepare(`SELECT f.path,bm25(note_fts,0,5,1,3) AS score FROM note_fts f JOIN note_index n ON n.path=f.path
       LEFT JOIN note_categories c ON c.path=n.path AND c.revision=json_extract(n.payload,'$.revision')
       WHERE note_fts MATCH ? ${assessmentOnly?"AND json_extract(n.payload,'$.assessmentAllowed')=1":''} ${category?"AND COALESCE(json_extract(n.payload,'$.category'),c.category)=?":''}`);
     const newer=this.newerNotes();
-    const scores=new Map<string,number>();
+    const scores=new Map<string,number>();let asked:string|undefined;
     for(const words of queries){
       const rows=(select.all(...(category?[matchAny(words),category]:[matchAny(words)])) as {path:string;score:number}[])
-        .map(r=>({path:r.path,note:this.cache.get(r.path)!.note,score:r.score}))
-        .filter(r=>!allow||allow(r.note))
-        .map(r=>({...r,score:-r.score*attention(r.note,(newer.get(r.path)??[]).some(x=>x.replaces))}))
+        .map(r=>({path:r.path,note:this.cache.get(r.path)!.note,score:-r.score}));
+      if(!plain)this.addLessons(rows,words,n=>(!category||n.category===category)&&(!assessmentOnly||n.assessmentAllowed===true));
+      const sorted=rows.filter(r=>!allow||allow(r.note))
+        .map(r=>({...r,score:r.score*attention(r.note,(newer.get(r.path)??[]).some(x=>x.replaces))}))
         .sort((a,b)=>b.score-a.score||a.path.localeCompare(b.path));
+      asked??=sorted[0]?.path;
       // Phrasings are combined by position, so a long one cannot dominate.
-      rows.forEach((r,i)=>scores.set(r.path,(scores.get(r.path)??0)+1/(10+i)));
+      sorted.forEach((r,i)=>scores.set(r.path,(scores.get(r.path)??0)+1/(3+i)));
     }
-    const order=[...scores].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).map(([path])=>path);
+    const order=[...scores].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))
+      .map(([path])=>path);
+    // Other phrasings may add notes above the best match for the question as it
+    // was asked, but never bury it.
+    const at=asked===undefined?-1:order.indexOf(asked);
+    if(at>2){order.splice(at,1);order.splice(2,0,asked!);}
     // The move budget ends the loop even if two notes claim to update each other.
     for(let i=0,moves=0;i<order.length;i++){
       // Only close neighbours move, so a weak match cannot ride on an old note.
@@ -91,6 +103,22 @@ export class NoteIndex {
       if(at>i&&moves++<order.length){const [path]=order.splice(at,1);order.splice(i,0,path);i--;}
     }
     return order.map(path=>({note:this.cache.get(path)!.note,newer:(newer.get(path)??[]).filter(x=>!allow||allow(this.cache.get(x.path)!.note))}));
+  }
+  // A word that a past question taught counts for its note about as much as the
+  // same word in a tag, and little when the note already says it. How rare the
+  // word is comes from the notes alone, on the same scale as bm25, so lessons never change other scores.
+  private addLessons(rows:{path:string;note:Note;score:number}[],words:string[],fits:(n:Note)=>boolean){
+    const byPath=new Map(rows.map(r=>[r.path,r]));
+    for(const word of words){
+      const taught=this.lessons.matching(word);if(!taught.length)continue;
+      const says=new Set((this.db.prepare('SELECT path FROM note_fts WHERE note_fts MATCH ?').all('"'+word+'"') as {path:string}[]).map(r=>r.path));
+      const rarity=Math.max(1e-6,Math.log((this.cache.size-says.size+.5)/(says.size+.5)));
+      for(const path of taught){
+        const note=this.cache.get(path)?.note;if(!note||!fits(note))continue;
+        let row=byPath.get(path);if(!row){row={path,note,score:0};rows.push(row);byPath.set(path,row);}
+        row.score+=rarity*(says.has(path)?.4:1.6);
+      }
+    }
   }
   // Adds the part of each note that matches, and which words it lacks.
   present(ranked:RankedNote[],phrasings:string[],size:number):SearchHit[] {
@@ -118,10 +146,11 @@ export class NoteIndex {
       for(const old of n.replaces??[])add(old,n.path,true);
       for(const by of n.replacedBy??[])add(n.path,by,true);
       for(const old of n.updates??[])add(old,n.path,false);
+      for(const by of n.updatedBy??[])add(n.path,by,false);
     }
     return new Map([...found].map(([path,list])=>[path,[...list.values()]]));
   }
 }
 export type RankedNote={note:Note;newer:SearchHit['newer']};
 const matchAny=(words:string[])=>words.map(w=>'"'+w+'"').join(' OR ');
-const relationKey=(n:Note)=>JSON.stringify([n.replaces??[],n.replacedBy??[],n.updates??[]]);
+const relationKey=(n:Note)=>JSON.stringify([n.replaces??[],n.replacedBy??[],n.updates??[],n.updatedBy??[]]);
