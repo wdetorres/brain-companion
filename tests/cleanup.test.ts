@@ -27,6 +27,9 @@ test('a title date counts only when it was still ahead',()=>{
   assert.equal(ahead('Permit due 2031-05-09'),'2031-05-09');
   assert.equal(ahead('Lantern trip in June 2031'),'2031-06-30');
   assert.equal(ahead('Bus on January 3','2031-12-20'),'2032-01-03');
+  for(const title of ['Trip December 28, 2031 to January 5, 2032','Trip December 28 to January 5, 2032','Trip December 28, 2031 to January 5','Trip 28 December 2031 to 5 January 2032'])
+    assert.equal(ahead(title,'2031-12-01'),'2032-01-05',title);
+  assert.equal(ahead('Hours May 14–18 due (May 24, 2031)'),'2031-05-24');
   for(const title of ['Kite meeting May 1, 2031','Kite notes, April 2031','Kite plan, May 2031','Weekly goals, week of May 5','Standup log May 9','Notes as of May 9','Broken February 31, 2031','No date here'])
     assert.equal(ahead(title),undefined,title);
 });
@@ -35,13 +38,14 @@ test('a finished project is one entry and hides its own notes',async t=>{
   const {store}=await brain(t,{
     '01 Projects/Kite/Kite.md':note('type: project\nproject: true\nstatus: completed\ncompleted: 2031-06-20\nupdated: 2031-06-20','Kite'),
     '01 Projects/Kite/2031-05-01-trial.md':note('created: 2031-05-01','Trial ends May 9, 2031'),
+    '01 Projects/Moss/Moss.md':note('type: hub\nproject: true\nstatus: completed\nupdated: 2031-06-20','Moss'),
     '01 Projects/Lamp/Lamp overview.md':note('type: project\nstatus: active\nupdated: 2031-06-20','Lamp'),
     '01 Projects/Lamp/2031-06-20-step.md':note('status: completed\ncreated: 2031-06-20','One step done'),
     '04 Archives/Old/Old.md':note('type: project\nstatus: completed\nupdated: 2030-01-01','Old')
   });
   const {items,counts}=await store.cleanupList({},today);
-  assert.deepEqual(items.map(i=>[i.kind,i.path,i.notes]),[['finished','01 Projects/Kite',2]]);
-  assert.match(items[0].why,/completed on 2031-06-20/);assert.equal(counts.finished,1);
+  assert.deepEqual(items.map(i=>[i.kind,i.path,i.notes]),[['finished','01 Projects/Kite',2],['finished','01 Projects/Moss',1]]);
+  assert.match(items[0].why,/completed on 2031-06-20/);assert.equal(counts.finished,2);
 });
 
 test('only the outermost quiet project folder is listed, from day thirty',async t=>{
@@ -50,6 +54,8 @@ test('only the outermost quiet project folder is listed, from day thirty',async 
     '01 Projects/Pond/Deep/2031-05-02-a.md':note('created: 2031-05-02','Depth'),
     '01 Projects/Mill/Mill.md':note('updated: 2031-03-01','Mill'),
     '01 Projects/Mill/Wheel/2031-06-25-b.md':note('created: 2031-06-25','Wheel'),
+    '01 Projects/Dune/Dune.md':note('type: hub\nupdated: 2031-06-28','Dune'),
+    '01 Projects/Dune/2031-01-02-c.md':note('created: 2031-01-02','Sand'),
     '02 Areas/Slow/Slow.md':note('updated: 2030-01-01','Slow')
   });
   assert.deepEqual(await list(store),[['quiet','01 Projects/Pond']]);
@@ -62,6 +68,8 @@ test('passed dates are asked about unless a later note says how it went',async t
     '02 Areas/Home/2031-05-01-door.md':note('created: 2031-05-01','Door repair on May 12, 2031'),
     '02 Areas/Home/2031-05-01-roof.md':note('created: 2031-05-01','Roof repair on May 12, 2031'),
     '02 Areas/Home/2031-05-13-roof-done.md':note('created: 2031-05-13','Roof fixed','Updates [[2031-05-01-roof]]. All good.'),
+    '02 Areas/Home/2031-05-01-shed.md':note('created: 2031-05-01','Shed repair on May 12, 2031'),
+    '04 Archives/Home/2031-05-13-shed-done.md':note('created: 2031-05-13','Shed fixed','Updates [[2031-05-01-shed]].'),
     '02 Areas/Home/2031-05-01-ferry.md':note('created: 2031-05-01\nreturn_date: 2031-05-20','Ferry tickets'),
     '02 Areas/Home/2031-05-01-fence.md':note('created: 2031-05-01\nupdated: 2031-05-15','Fence visit May 12, 2031'),
     '02 Areas/Home/2031-05-12-early.md':note('created: 2031-05-11T23:00:00Z','Gate fixed May 12, 2031'),
@@ -95,6 +103,7 @@ test('old Inbox notes show their question or the note that follows them',async t
     '00 Inbox/2031-05-01-sim.md':note('created: 2031-05-01\nreview_reason: "Which card is it?"','Card warning'),
     '00 Inbox/2031-05-02-inn.md':note('created: 2031-05-02','Inn question'),
     '02 Areas/Trips/2031-06-01-inn.md':note('created: 2031-06-01','Inn answered','Updates [[2031-05-02-inn]].'),
+    '00 Inbox/bad-date.md':note('created: 2031-13-01','Bad date'),
     '00 Inbox/2031-06-20-new.md':note('created: 2031-06-20','New one')
   });
   const items=(await store.cleanupList({},today)).items;
@@ -115,6 +124,16 @@ test('a kept entry stays away until its subject changes, and no note is touched'
   await writeFile(join(vault,path),note('updated: 2031-05-20','Pond','A longer text now.'));
   assert.equal((await store.cleanupList({},today)).total,1);
   await assert.rejects(store.cleanupKeep({id:'0'.repeat(16)},'Test',today),/not on the list/);
+});
+
+test('a kept repeat comes back when either note changes, but not when a link is rewritten',async t=>{
+  const same=words('oak',60),first='02 Areas/Yard/2031-06-01-oak.md',second='02 Areas/Yard/2031-06-20-oak.md';
+  const {store,vault}=await brain(t,{[first]:note('created: 2031-06-01','Oak facts',same),[second]:note('created: 2031-06-20','More on the oak',same+' [[a]]')});
+  await store.cleanupKeep({id:(await store.cleanupList({},today)).items[0].id},'Test',today);
+  await writeFile(join(vault,second),note('created: 2031-06-20','More on the oak',same+' [[02 Areas/a]]'));
+  assert.equal((await store.cleanupList({},today)).total,0);
+  await writeFile(join(vault,second),note('created: 2031-06-20','More on the oak',same+' '+words('new',9)));
+  assert.equal((await store.cleanupList({},today)).total,1);
 });
 
 test('the tools answer over MCP and are absent under a strict intake policy',async t=>{

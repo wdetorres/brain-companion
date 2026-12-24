@@ -45,22 +45,33 @@ const month='(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|a
 export function plannedDay(title:string,known:string):string|undefined {
   // Logs name the days they cover, not days to act by.
   if(/\b(?:week|as of|recap|stand-?ups?|dailies|accomplishments|log)\b/i.test(title))return;
-  const found:string[]=[],year=title.match(/\b(20\d{2})\b/)?.[1];
-  const add=(monthNumber:number,day:number,y=year)=>{
-    const on=(n:number)=>`${n}-${String(monthNumber).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
-    let at=on(Number(y??known.slice(0,4)));
-    // Without a year, a January date in a December note means next January.
-    if(!y&&age(at,known)>180)at=on(Number(known.slice(0,4))+1);
-    if(validDay(at))found.push(at);
-  };
+  const found:string[]=[],monthOf=(name:string)=>months.indexOf(name.slice(0,3).toLowerCase())+1;
+  const on=(y:number,m:number,d:number)=>`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
   for(const m of title.matchAll(/\b(20\d{2}-\d{2}-\d{2})\b/g))if(validDay(m[1]))found.push(m[1]);
-  const monthOf=(name:string)=>months.indexOf(name.slice(0,3).toLowerCase())+1;
-  for(const m of title.matchAll(new RegExp(`\\b${month}\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*(?:-|–|—|to)\\s*(\\d{1,2})(?!\\d))?(?!\\d)`,'gi')))add(monthOf(m[1]),Number(m[3]??m[2]));
-  for(const m of title.matchAll(new RegExp(`\\b(\\d{1,2})\\s+${month}(?!\\w)`,'gi')))add(monthOf(m[2]),Number(m[1]));
+  const named:{at:number;month:number;day:number;year?:number;on?:string}[]=[];
+  for(const m of title.matchAll(new RegExp(`\\b${month}\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*(?:-|–|—|to)\\s*(\\d{1,2})(?!\\d))?(?!\\d)(?:,?\\s+(20\\d{2})\\b)?`,'gi')))
+    named.push({at:m.index,month:monthOf(m[1]),day:Number(m[3]??m[2]),year:m[4]?Number(m[4]):undefined});
+  for(const m of title.matchAll(new RegExp(`\\b(\\d{1,2})\\s+${month}(?!\\w)(?:,?\\s+(20\\d{2})\\b)?`,'gi')))
+    named.push({at:m.index,month:monthOf(m[2]),day:Number(m[1]),year:m[3]?Number(m[3]):undefined});
+  named.sort((a,b)=>a.at-b.at);
+  // A date without a year of its own takes it from the date beside it, so
+  // "December 28 to January 5, 2032" starts in 2031.
+  for(const d of named)if(d.year)d.on=on(d.year,d.month,d.day);
+  for(let i=named.length-2;i>=0;i--){const d=named[i],next=named[i+1].on;if(!d.on&&next){const y=Number(next.slice(0,4)),same=on(y,d.month,d.day);d.on=same>next?on(y-1,d.month,d.day):same;}}
+  for(let i=1;i<named.length;i++){const d=named[i],before=named[i-1].on;if(!d.on&&before){const y=Number(before.slice(0,4)),same=on(y,d.month,d.day);d.on=same<before?on(y+1,d.month,d.day):same;}}
+  const year=title.match(/\b(20\d{2})\b/)?.[1];
+  for(const d of named){
+    if(!d.on){
+      d.on=on(Number(year??known.slice(0,4)),d.month,d.day);
+      // With no year at all, a January date in a December note means next January.
+      if(!year&&validDay(d.on)&&age(d.on,known)>180)d.on=on(Number(known.slice(0,4))+1,d.month,d.day);
+    }
+    if(validDay(d.on))found.push(d.on);
+  }
   // A bare month counts only when it had not begun, and until its last day.
-  if(!found.length&&year)for(const m of title.matchAll(new RegExp(`\\b${month}\\s+20\\d{2}\\b`,'gi'))){
-    const n=monthOf(m[1]),first=`${year}-${String(n).padStart(2,'0')}-01`;
-    if(first>known)found.push(new Date(Date.UTC(Number(year),n,0)).toISOString().slice(0,10));
+  if(!found.length)for(const m of title.matchAll(new RegExp(`\\b${month}\\s+(20\\d{2})\\b`,'gi'))){
+    const n=monthOf(m[1]),y=Number(m[2]);
+    if(on(y,n,1)>known)found.push(new Date(Date.UTC(y,n,0)).toISOString().slice(0,10));
   }
   const last=found.sort().at(-1);
   return last&&last>known?last:undefined;
@@ -69,7 +80,7 @@ export function plannedDay(title:string,known:string):string|undefined {
 type Dated={note:Note;meta:Record<string,unknown>;known?:string};
 function dated(note:Note):Dated {
   const meta=headerOf(note);
-  const days=[note.asOf,...Object.entries(meta).filter(([key])=>written.test(key)).map(([,value])=>dayFrom(value))].filter((d):d is string=>!!d);
+  const days=[dayFrom(note.asOf),...Object.entries(meta).filter(([key])=>written.test(key)).map(([,value])=>dayFrom(value))].filter((d):d is string=>!!d);
   return {note,meta,known:days.sort().at(-1)};
 }
 function passedDay({note,meta,known}:Dated):string|undefined {
@@ -80,6 +91,8 @@ function passedDay({note,meta,known}:Dated):string|undefined {
 }
 
 const plain=(text:string)=>text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+// A note's wording without link targets, which filing may rewrite.
+const wording=(note:Note)=>plain(note.body.replace(/\[\[[^\]]*\]\]/g,' ').replace(/\]\([^)]*\)/g,'] ')).join(' ');
 // Pairs of notes that largely say the same thing, compared by runs of five words.
 function similar(notes:Note[]):[Note,Note,number][] {
   const size=5,where=new Map<string,number[]>(),runs=notes.map(n=>{
@@ -104,14 +117,16 @@ function similar(notes:Note[]):[Note,Note,number][] {
 
 export function cleanupItems(all:Note[],today:string):CleanupItem[] {
   const live=all.filter(n=>['inbox','projects','areas','resources'].includes(n.folder)&&!n.path.split('/').some(p=>p.startsWith('_')));
-  const notes=live.filter(n=>!n.index).map(dated),byPath=new Map(all.map(n=>[n.path,n]));
+  const every=all.map(dated),known=new Map(every.map(d=>[d.note.path,d])),liveNotes=live.map(n=>known.get(n.path)!);
+  // Navigation pages can lead a project and show activity, but are never tidied themselves.
+  const notes=liveNotes.filter(d=>!d.note.index),byPath=new Map(all.map(n=>[n.path,n]));
   const items:CleanupItem[]=[],taken=new Set<string>(),closed:string[]=[];
   const add=(item:Omit<CleanupItem,'id'>,evidence:string)=>{
     if(taken.has(item.path))return;
     taken.add(item.path);items.push({id:itemId(item.kind,item.path,evidence),...item});
   };
   const inside=(path:string)=>closed.some(folder=>path.startsWith(folder+'/'));
-  const projects=notes.filter(d=>d.note.folder==='projects');
+  const projects=liveNotes.filter(d=>d.note.folder==='projects');
   const under=(folder:string)=>projects.filter(d=>d.note.path.startsWith(folder+'/'));
 
   // Projects their own overview calls finished.
@@ -144,8 +159,8 @@ export function cleanupItems(all:Note[],today:string):CleanupItem[] {
     add({kind:'duplicate',path:note.path,title:note.title,...(by?{related:by.path}:{}),why:by?'A newer note replaces it, but it is still filed as current.':'It is marked superseded, but it is still filed as current.',
       suggestion:'The owner moves it to Archives in Obsidian. No tool here moves filed notes.'},by?.path??'superseded');
   }
-  const knownOf=new Map(notes.map(d=>[d.note.path,d.known??'']));
-  // The latest note that says it follows up on this one.
+  const knownOf=new Map(every.map(d=>[d.note.path,d.known??'']));
+  // The latest note that says it follows up on this one, archived or not.
   const follower=(note:Note)=>[...(note.updatedBy??[]),...all.filter(n=>(n.updates??[]).includes(note.path)).map(n=>n.path)]
     .filter(path=>knownOf.has(path)&&knownOf.get(path)!>=(knownOf.get(note.path)??'')).sort((a,b)=>knownOf.get(b)!.localeCompare(knownOf.get(a)!))[0];
   for(const [a,b,overlap] of similar(loose.map(d=>d.note))){
@@ -154,7 +169,7 @@ export function cleanupItems(all:Note[],today:string):CleanupItem[] {
     const rank=(n:Note)=>(n.folder==='inbox'?'0':'1')+knownOf.get(n.path);
     const [old,kept]=rank(a)<=rank(b)?[a,b]:[b,a];
     add({kind:'duplicate',path:old.path,title:old.title,related:kept.path,why:`About ${Math.round(overlap*100)}% of the wording is the same in both notes.`,
-      suggestion:old.folder==='inbox'?'Read both. If the filed note covers everything, the owner deletes the Inbox copy in Obsidian.':'Read both. If the other note covers everything, use update_memory on this one with supersededBy set to it.'},kept.path);
+      suggestion:old.folder==='inbox'?'Read both. If the filed note covers everything, the owner deletes the Inbox copy in Obsidian.':'Read both. If the other note covers everything, use update_memory on this one with supersededBy set to it.'},JSON.stringify([kept.path,wording(old),wording(kept)]));
   }
   // Dates that were ahead when the note was written and have now gone by.
   for(const entry of loose){
