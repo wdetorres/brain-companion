@@ -422,9 +422,11 @@ export class InboxFiling {
     const due=rows.length<25||manual?this.refileCandidates():[];
     const index=due.length?await store.exclusive(()=>store.index.refresh()):[];
     const misplaced=due.filter(c=>this.misplaced(index,c.moved,c.original));
+    let attempts=0;
     for(const {moved,original} of rows.length<25?misplaced:[]){
-      if(signal?.aborted||summary.processed+summary.refiled>=25)break;
+      if(signal?.aborted||summary.processed+attempts>=25)break;
       if(tried.has('refile:'+moved.id))continue;
+      attempts++;
       tried.add('refile:'+moved.id);
       if(await store.fileOne(a=>this.refileOne(a,moved,original,signal))==='refiled')summary.refiled++;
     }
