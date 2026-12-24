@@ -73,9 +73,10 @@ test('passed dates are asked about unless a later note says how it went',async t
     '02 Areas/Home/2031-05-01-ferry.md':note('created: 2031-05-01\nreturn_date: 2031-05-20','Ferry tickets'),
     '02 Areas/Home/2031-05-01-fence.md':note('created: 2031-05-01\nupdated: 2031-05-15','Fence visit May 12, 2031'),
     '02 Areas/Home/2031-05-12-early.md':note('created: 2031-05-11T23:00:00Z','Gate fixed May 12, 2031'),
+    '02 Areas/Home/2031-05-12-far.md':note('created: 2031-05-12T01:00:00+14:00','Lamp repair on May 12, 2031'),
     '02 Areas/Home/2031-06-29-today.md':note('created: 2031-06-29','Tap repair on June 30, 2031')
   });
-  assert.deepEqual(await list(store),[['passed','02 Areas/Home/2031-05-01-ferry.md'],['passed','02 Areas/Home/2031-05-01-door.md']]);
+  assert.deepEqual(await list(store),[['passed','02 Areas/Home/2031-05-01-ferry.md'],['passed','02 Areas/Home/2031-05-01-door.md'],['passed','02 Areas/Home/2031-05-12-far.md']]);
 });
 
 test('repeats name the note to keep, and shared boilerplate is not a repeat',async t=>{

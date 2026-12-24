@@ -80,8 +80,8 @@ export function plannedDay(title:string,known:string):string|undefined {
 type Dated={note:Note;meta:Record<string,unknown>;known?:string};
 function dated(note:Note):Dated {
   const meta=headerOf(note);
-  const days=[dayFrom(note.asOf),...Object.entries(meta).filter(([key])=>written.test(key)).map(([,value])=>dayFrom(value))].filter((d):d is string=>!!d);
-  return {note,meta,known:days.sort().at(-1)};
+  const days=Object.entries(meta).filter(([key])=>written.test(key)).map(([,value])=>dayFrom(value)).filter((d):d is string=>!!d);
+  return {note,meta,known:days.sort().at(-1)??dayFrom(note.asOf)};
 }
 function passedDay({note,meta,known}:Dated):string|undefined {
   if(!known)return;
