@@ -38,6 +38,14 @@ FILING_ROUTES='[{"system":"example","scope":"career","sourcePrefix":"urn:example
 
 Use JSON values without shell quotes in the hosting control panel. Both routes require a unique existing hub with matching scope, portability, sensitivity and explicit non-client classification. An explicitly approved `acceptPortableIntoPrivateHub` allows a portable contribution to link to a same-scope private hub. Approve the path for that link before enabling this setting. The hub body never enters a prompt.
 
+## Where a filed note goes
+
+A route picks which notes file automatically, by their labels. The folder comes from the note itself when it names one hub on a `Parent:` line, for example `Parent: [[01 Projects/Client/Client]]`. That page counts as a hub when it is in Projects, Areas or Resources, has `type: project`, `hub`, `index`, `area` or `moc` (or `project: true`), and has the route's hub scope with private, client-free labels. A project hub wins over an area hub; two candidates, or none, fall back to the route's hub. So a new project folder works as soon as its hub exists, with no setting.
+
+The hub gets a `Related:` link back only when its labels match the note's exactly. Otherwise the note still moves into the folder and keeps its own `Parent:` link, and nothing is written into the hub.
+
+Notes this service filed earlier are moved to their named hub's folder once, using the spare room in each nightly or manual batch. Only a note whose every change since filing is this service's own write moves; a note a person or another app edited stays put. Links in filed notes that use the old full path are rewritten first. Each move is a normal promotion record, so `undo_memory` on it puts the note back.
+
 ## Original Inbox on the single-owner service
 
 `BRAIN_INBOX_FILING` is independent of the V2 provider routes. Use it only with the consented parallel profile. Each private route explicitly names the source scope, allowed parent scope, shared sensitivity and one existing hub. Missing, overlapping or unsafe routes keep evidence in the Inbox. To add routes without rewriting `BRAIN_INBOX_FILING`, set `BRAIN_INBOX_FILING_EXTRA_ROUTES` to a JSON array of extra routes; they are appended to the main list. An invalid extra list is ignored and logged, and unsetting it removes the extra routes. The worker uses the original authenticated operation and original labels. It never calls a model. The caller can request automatic filing only on a new standalone capture. Agent text and source labels cannot grant permission.
