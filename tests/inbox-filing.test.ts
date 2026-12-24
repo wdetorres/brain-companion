@@ -258,8 +258,8 @@ test('filing rewrites links in filed notes that point at the moving Inbox note, 
 });
 test('an Inbox note linking by its Inbox path still holds the move',async t=>{
   const {store,save,worker}=await setup(t);
-  await writeFile(join(store.vault,'00 Inbox/Pointer.md'),header+'type: fact\nstatus: inbox\nconfidence: verified\n---\n# Pointer\nSee [[00 Inbox/A]].\n');
   const op=await save();
+  await writeFile(join(store.vault,'00 Inbox/Pointer.md'),header+'type: fact\nstatus: inbox\nconfidence: verified\n---\n# Pointer\nSee [[00 Inbox/A]].\n');
   await worker().runDue(now);
   assert.equal((await store.operation(op.id))?.filingResult?.reason,'CHECK_LINKS');
   assert.match((await store.inspect('00 Inbox/Pointer.md')).markdown,/\[\[00 Inbox\/A\]\]/);
