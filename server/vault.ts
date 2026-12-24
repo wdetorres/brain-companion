@@ -32,6 +32,10 @@ export function rawLinks(body:string):string[] {
 // (supersedes, superseded_by) or a line that opens with a phrase such as
 // "Updates [[older note]]". The phrase never marks the older note as replaced.
 const updatePhrase=/^[\s>*_-]*(?:this (?:note )?)?(?:updates|supersedes|replaces|corrects|answers|resolves|closes|follows up)\b[^\n]{0,160}?\[\[([^\]|#\n]+)/i;
+// The other direction: a line in the older note that opens with "Superseded by
+// [[newer note]]". It may cover only one section, so it never marks the whole
+// note as replaced; front matter does that.
+const updatedPhrase=/^[\s>*_-]*(?:superseded|replaced|updated|corrected) (?:by|in)\b[^\n]{0,80}?\[\[([^\]|#\n]+)/i;
 function linkTargets(value:unknown):string[] {
   return (Array.isArray(value)?value:[value]).filter((v):v is string=>typeof v==='string')
     .map(v=>v.replace(/^\s*\[\[|\]\]\s*$/g,'').split(/[|#]/)[0].trim()).filter(v=>v&&v.length<=512).slice(0,20);
@@ -87,8 +91,10 @@ export function parseNote(path:string, markdown:string, modifiedAt:string):Note 
   const privatePersonalStorage = eligible && scope==='personal' && sensitivity==='high' && portability==='private' && meta.contains_client_data===false;
   const assessmentAllowed = eligible && meta.contains_client_data !== true && ['','normal','public','personal'].includes(sensitivity) && ['', 'portable'].includes(portability) && (!/^(work|client)/.test(scope) || portability === 'portable');
   const words=(value:unknown)=>(Array.isArray(value)?value:[value]).filter((v):v is string=>typeof v==='string'&&!!v.trim()).slice(0,40);
+  const lines=withoutCode(body).split('\n');
+  const openings=(phrase:RegExp)=>lines.map(line=>line.match(phrase)?.[1].trim()).filter((v):v is string=>!!v).slice(0,20);
   const relations={replaces:linkTargets(meta.supersedes),replacedBy:linkTargets(meta.superseded_by),
-    updates:withoutCode(body).split('\n').map(line=>line.match(updatePhrase)?.[1].trim()).filter((v):v is string=>!!v).slice(0,20)};
+    updates:openings(updatePhrase),updatedBy:openings(updatedPhrase)};
   const type=String(meta.type??'').trim().toLowerCase();
   const about={asOf:dayOf(meta.updated,meta.source_date,meta.created),status:typeof meta.status==='string'?meta.status.slice(0,64):undefined,
     confidence:typeof meta.confidence==='string'?meta.confidence.slice(0,64):undefined,index:['index','hub'].includes(type)||undefined,
@@ -112,7 +118,7 @@ export async function readVault(root:string, cache?:Map<string,CachedNote>):Prom
     if(match&&match!==n.path)n.links.push(match);else if(!match)n.unresolved.push(raw);
   } n.links=[...new Set(n.links)];n.unresolved=[...new Set(n.unresolved)];
     const resolved=(targets:string[]|undefined)=>[...new Set((targets??[]).map(t=>resolveLink(n.path,t)).filter((p):p is string=>!!p&&p!==n.path))];
-    n.replaces=resolved(n.relations?.replaces);n.replacedBy=resolved(n.relations?.replacedBy);n.updates=resolved(n.relations?.updates);
+    n.replaces=resolved(n.relations?.replaces);n.replacedBy=resolved(n.relations?.replacedBy);n.updates=resolved(n.relations?.updates);n.updatedBy=resolved(n.relations?.updatedBy);
   }
   return notes;
 }

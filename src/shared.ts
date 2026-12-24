@@ -3,9 +3,9 @@ export const categories = ['preference', 'decision', 'task', 'project_fact'] as 
 export type MemoryCategory = typeof categories[number];
 export const categoryLabels: Record<MemoryCategory, string> = { preference: 'Preferences', decision: 'Decisions', task: 'Tasks', project_fact: 'Project facts' };
 export type NotePrivacy = { scope:string; sensitivity:string; portability:string; containsClientData?:boolean };
-export type Note = { privacy?: NotePrivacy; invalidPrivacy?:boolean; path: string; title: string; folder: string; markdown: string; body: string; revision: string; links: string[]; unresolved: string[]; tags: string[]; sources: Source[]; modifiedAt: string; category?: MemoryCategory; assessmentAllowed?: boolean; privatePersonalStorage?: boolean; reviewReason?:string; asOf?:string; status?:string; confidence?:string; index?:boolean; aliases?:string[]; replaces?:string[]; replacedBy?:string[]; updates?:string[]; relations?:NoteRelations };
+export type Note = { privacy?: NotePrivacy; invalidPrivacy?:boolean; path: string; title: string; folder: string; markdown: string; body: string; revision: string; links: string[]; unresolved: string[]; tags: string[]; sources: Source[]; modifiedAt: string; category?: MemoryCategory; assessmentAllowed?: boolean; privatePersonalStorage?: boolean; reviewReason?:string; asOf?:string; status?:string; confidence?:string; index?:boolean; aliases?:string[]; replaces?:string[]; replacedBy?:string[]; updates?:string[]; updatedBy?:string[]; relations?:NoteRelations };
 // Raw link targets as written. The vault reader resolves them to note paths.
-export type NoteRelations = { replaces:string[]; replacedBy:string[]; updates:string[] };
+export type NoteRelations = { replaces:string[]; replacedBy:string[]; updates:string[]; updatedBy:string[] };
 // How a hit matched, and which newer notes changed what it says.
 export type SearchHit = Note & { matched:number; missing:string[]; truncated:boolean; newer:{path:string;title:string;asOf?:string;replaces:boolean}[] };
 export type Decision = { outcome: 'new'|'update'|'duplicate'|'conflict'|'uncertain'|'not_worth_remembering'; confidence: number; model: string; usage: Record<string,number>; probabilities?: Record<string,number>; category?: MemoryCategory; worthRemembering?: boolean; questionVersion?: string; comparison?: 'exact_content'|'model' };

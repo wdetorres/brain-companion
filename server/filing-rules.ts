@@ -2,6 +2,7 @@ import {posix} from 'node:path';
 import {z} from 'zod';
 import {folderFor,revision,safePath,validatePath,rawLinks} from './vault.ts';
 import {readOptional} from './promotion.ts';
+import {ownWords} from './retrieval.ts';
 import {isManagedMemory,canRead,safeSource} from './policy.ts';
 import {authorizedHub,eligible,renderPlan,type Lease} from './filing-commit.ts';
 import {buildPacket,digest,type Evidence} from './filing-context.ts';
@@ -52,7 +53,7 @@ export async function contextFor(api:Intake,e:Lease,routes:Routes){
   if(!terms.length)return pause('NEEDS_EVIDENCE');
   const expr=terms.map(t=>'"'+t+'"').join(' OR ');
   const dir=posix.dirname(route.hub)+'/';
-  const history=api.db.prepare(`SELECT path,body FROM note_fts WHERE note_fts MATCH ? AND instr(path,?)=1 LIMIT 101`).all(expr,dir);
+  const history=api.db.prepare(`SELECT path,body FROM note_fts WHERE note_fts MATCH ? AND instr(path,?)=1 LIMIT 101`).all(ownWords(expr),dir);
   if(history.length>100||history.some(n=>n.path!==route.hub&&!isManagedMemory(String(n.path))&&related(c.text,String(n.body))))return pause('HISTORICAL_MATCH');
   const records=api.db.prepare(`SELECT * FROM memory_entries WHERE owner=? AND id<>? AND
     (json_extract(input,'$.source.ref')=? OR id IN (SELECT id FROM memory_search WHERE memory_search MATCH ?))

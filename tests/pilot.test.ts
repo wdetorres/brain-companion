@@ -30,8 +30,13 @@ test('only previously approved clients get parallel access and a policy change c
   const token=before.access_token;
   assert.ok((await call(token,false)).tools.length>3);
   const env={BRAIN_MEMORY_PILOT:JSON.stringify({version:'pilot',sources:['urn:test:']})};
+  await store.learnSearch({question:'where is the flower record',path:'Existing.md'},'tester');
   let stop=await startMemoryRuntime(store,env,db);
   try{
+    // The service asks taught questions again by itself, and reports the score.
+    let status:any;
+    for(let i=0;i<100&&!status?.searchCheck;i++){await new Promise(r=>setTimeout(r,20));status=JSON.parse((await call(token,false,'brain_status')).content[0].text);}
+    assert.deepEqual({...status.searchCheck,at:''},{at:'',questions:1,first:1,topFive:1,withoutLessons:{first:1,topFive:1},missed:[]});
     assert.deepEqual((await call(token,true)).tools.map((x:{name:string})=>x.name),['remember','search','inspect']);
     assert.equal((await call(token,false,'brain_status')).content[0].text.includes('profile=memory'),true);
     assert.equal((await call(token,true,'search',{query:'orchid'})).structuredContent.items.length,1);
