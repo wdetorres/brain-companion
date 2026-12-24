@@ -23,7 +23,7 @@ The fourteen legacy tools are `brain_status`, `search`, `recall`, `inspect`, `as
 
 ## Legacy retrieval and external assessment
 
-SQLite FTS5 supplies lexical search. The index reuses parsed notes using inode, size, and timestamps; refresh still reconciles filesystem metadata and links. There is no semantic embedding service. `search` and `inspect` are local operations. `recall` sends a bounded eligible shortlist and the query to Jev. Assessment and connection tools also make external requests; see [privacy boundaries](../SECURITY.md).
+SQLite FTS5 supplies lexical search. The index reuses parsed notes using inode, size, and timestamps; refresh still reconciles filesystem metadata and links. There is no semantic embedding service, so callers supply `alternatives`. Ranking ignores common words, folds word endings, and lowers navigation pages, logs, archives and replaced notes. A note relates to an older one through `supersedes` or `superseded_by` front matter, or a line that opens with a phrase such as `Updates [[older note]]`. `aliases` are searchable. `search` and `inspect` are local operations. `recall` sends a bounded eligible shortlist and the query to Jev, unless the best local match is a private note. Assessment and connection tools also make external requests; see [privacy boundaries](../SECURITY.md).
 
 ## Legacy writes and shared work
 
