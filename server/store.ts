@@ -344,8 +344,10 @@ export class BrainStore {
         if(note&&promotionLinkChanges(beforeMove,note,parseNote(op.path,op.proposed,op.at)).length){op.status='needs_attention';op.reason='Promotion recovery requires link review';this.save(op);continue;}
         if(source!==null){
           if(worker){
+            // A refile moves a filed note, which has no Inbox work item.
             const current=this.work.active('note:'+p.sourcePath);
-            if(current?.status!=='open'||current.revision!==p.sourceRevision)continue;
+            if(isCaptureInbox(p.sourcePath)?current?.status!=='open'||current.revision!==p.sourceRevision
+              :!this.refilable(p.sourcePath,op.engineSourceId!,p.sourceRevision))continue;
             worker.guard();
           }
           await unlink(sourcePath);await syncDirectory(dirname(sourcePath));changed=true;}

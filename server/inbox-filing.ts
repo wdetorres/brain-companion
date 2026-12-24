@@ -290,6 +290,30 @@ export class InboxFiling {
     const row=this.store.db.prepare('SELECT payload FROM operations WHERE id=?').get(id);
     if(row)return JSON.parse(String(row.payload)) as Operation;
   }
+  // Finish refiles a stop interrupted, and point the filing record at the
+  // new path, before looking for new ones.
+  private async reconcileRefiles(signal?:AbortSignal){
+    const {store}=this,uuid=/^refile-([0-9a-f-]{36})-[0-9a-f]{16}$/;
+    for(const row of store.db.prepare("SELECT idem,payload FROM operations WHERE idem LIKE 'refile-%'").all()){
+      const match=String(row.idem).match(uuid);
+      if(!match||signal?.aborted)continue;
+      let op:Operation=JSON.parse(String(row.payload));
+      const origin=op.engineSourceId&&store.db.prepare('SELECT clientId,userId FROM intake_origins WHERE id=? AND governed=0').get(op.engineSourceId);
+      if(!origin)continue;
+      const principal={clientId:String(origin.clientId),userId:String(origin.userId)};
+      if(op.status==='pending'){
+        await store.fileOne(async a=>{
+          try{await store.asPrincipal(principal,()=>a.recover(op.id,()=>requireCheck(!signal?.aborted&&this.active(principal),'POLICY_WAIT')));}catch{}
+        });
+        op=this.receiptById(op.id)??op;
+      }
+      if(op.status!=='applied')continue;
+      const result:FilingResult={status:'filed',reason:'REFILED',path:op.path,operationId:op.id,revision:op.revision};
+      const save=store.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)');
+      for(const meta of store.db.prepare("SELECT key,value FROM metadata WHERE key LIKE 'filing:%'").all())
+        if((JSON.parse(String(meta.value)) as FilingResult).operationId===match[1])save.run(String(meta.key),JSON.stringify(result));
+    }
+  }
   private misplaced(notes:Note[],moved:Operation){
     const current=notes.find(n=>n.path===moved.path);
     const routes=current?this.settings.routes.filter(r=>r.scope===current.privacy?.scope&&r.sensitivity===current.privacy.sensitivity):[];
@@ -383,6 +407,7 @@ export class InboxFiling {
       summary.processed++;summary[state]++;
     }
     // Spare room in the batch goes to moving earlier filings to their named home.
+    if(rows.length<25&&!signal?.aborted)await this.reconcileRefiles(signal);
     const due=rows.length<25?this.refileCandidates():[];
     const index=due.length?await store.exclusive(()=>store.index.refresh()):[];
     for(const {moved,original} of due.filter(c=>this.misplaced(index,c.moved))){
