@@ -64,7 +64,7 @@
           <div><dt>Optional sync</dt><dd>Obsidian Headless can sync a separate server vault. Sync and note writes share one serialized queue.</dd></div>
         </dl>
         <h3>Search first. Assess when useful.</h3>
-        <p><code>search</code> uses local lexical full-text matching. <code>inspect</code> reads the current note. Neither calls Jev. <code>recall</code> asks Jev to assess relevance and contradictions in a bounded keyword shortlist: at most eight eligible notes, up to 12,000 characters each. There is no embedding search service in this implementation.</p>
+        <p><code>search</code> uses local lexical full-text matching. It shows the matching part of each note and points to newer notes that update it. <code>inspect</code> reads the current note. Neither calls Jev. <code>recall</code> returns private matches unreviewed and asks Jev to assess relevance and contradictions in a bounded keyword shortlist: at most eight eligible notes, up to 12,000 characters each. There is no embedding search service in this implementation.</p>
         <p>An empty shortlist does not prove a memory is absent. Try another phrase, inspect the source, and preserve conflicting or dated evidence.</p>
         <a class="source-link" href="https://github.com/wdetorres/brain-companion/blob/main/docs/harness.md">Read the architecture contract <span aria-hidden="true">↗</span></a>
       </section>
@@ -142,9 +142,9 @@ SYNC_ENABLED=false</code></pre>
         <h3>Read and retrieve</h3>
         <div class="tool-list">
           <details id="tool-brain_status"><summary><code>brain_status</code><span>Configuration, folders, queue, sync</span><small>Local</small></summary><div><p>No inputs. Read enabled <code>autoAccept</code> actions and workflow version before acting. Status is a report; it does not verify another device received a change.</p></div></details>
-          <details id="tool-search"><summary><code>search</code><span>Local full-text matches</span><small>Local</small></summary><div><p>Inputs: <code>query</code>, optional <code>limit</code> (1–20, default 12), and <code>category</code>. Returns bounded excerpts, including authorized notes excluded from Jev. Inspect full notes before relying on them.</p></div></details>
+          <details id="tool-search"><summary><code>search</code><span>Local full-text matches</span><small>Local</small></summary><div><p>Inputs: <code>query</code>, optional <code>alternatives</code> (up to five other phrasings), <code>limit</code> (1–20, default 12), and <code>category</code>. Returns bounded excerpts, including authorized notes excluded from Jev. Inspect full notes before relying on them.</p></div></details>
           <details id="tool-inspect"><summary><code>inspect</code><span>Full note, operation, or assessment</span><small>Local</small></summary><div><p>Supply exactly one of <code>path</code>, <code>operationId</code>, or <code>assessmentId</code>. Read current Markdown and revision or immutable operation/assessment details. Assessment inspection does not expose claim tokens.</p></div></details>
-          <details id="tool-recall"><summary><code>recall</code><span>Assessed evidence and conflicts</span><small>Jev</small></summary><div><p>Inputs: <code>query</code> and optional <code>category</code>. Sends a bounded eligible keyword shortlist to Jev. Evidence and conflicts are separate. <code>unavailable</code> means evaluation failed; continue with local retrieval and disclose that limit.</p></div></details>
+          <details id="tool-recall"><summary><code>recall</code><span>Assessed evidence and conflicts</span><small>Jev</small></summary><div><p>Inputs: <code>query</code> and optional <code>category</code>. Sends a bounded eligible keyword shortlist to Jev. Evidence and conflicts are separate. Private matches come back under <code>local</code>, unreviewed. <code>local</code> as a status means the best match was private and nothing was sent. <code>unavailable</code> means evaluation failed; continue with local retrieval and disclose that limit.</p></div></details>
         </div>
         <h3>Assess, commit, and reverse</h3>
         <div class="tool-list">
