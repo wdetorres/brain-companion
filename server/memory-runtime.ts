@@ -34,7 +34,7 @@ export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,
     if(raw&&store.intakePolicy)throw Error();
     if(pilot){
       if(raw||!auth)throw Error();
-      ({policy,active}=pilotPolicy(store,auth,pilot));
+      ({policy,active}=pilotPolicy(store,auth,pilot,env.BRAIN_MEMORY_PILOT_COHORT));
     }else policy=raw?intakePolicySchema.parse(JSON.parse(raw)):store.intakePolicy!;
     if(!policy.ownerId||store.writeMode!=='inbox-first'||(raw&&policy.grants.some(g=>g.profile!=='v2')))throw Error();
   }catch{throw Error('Invalid memory policy or conflicting policy configuration');}
