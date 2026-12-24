@@ -23,7 +23,7 @@ async function open(t:any,options:object={}){
 
 test('the rules follow the live settings',()=>{
   const auto=currentRules(base);
-  assert.match(auto,/filingIntent "auto"/);assert.match(auto,/02:00 Example\/Zone/);assert.match(auto,/update_memory/);assert.match(auto,/accepted for: personal\./);
+  assert.match(auto,/portability private: .*filingIntent "auto"/);assert.match(auto,/Any other new note: .*filingIntent "manual"/);assert.match(auto,/02:00 Example\/Zone/);assert.match(auto,/update_memory/);assert.match(auto,/accepted for: personal\./);
   const manual=currentRules({...base,filing:{legacyInbox:false,schedule:'02:00 Example/Zone'}});
   assert.match(manual,/omit filingIntent/);assert.doesNotMatch(manual,/02:00/);
   assert.doesNotMatch(currentRules({...base,accept:new Set(['new'])}),/update_memory/);

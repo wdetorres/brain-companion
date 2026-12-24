@@ -14,10 +14,10 @@ export function currentRules(s:RuleSettings):string {
   const auto=s.writeMode==='inbox-first'&&s.filing?.legacyInbox===true,lines:string[]=[];
   if(s.writeMode==='inbox-first'){
     lines.push(auto
-      ?`New verified fact: search first, then remember one standalone note under 00 Inbox/ with filingIntent "auto". The server files and links it (${s.filing!.schedule}). Do not pick a folder, edit its parent or promote it.`
+      ?`New verified fact, labelled portability private: search first, then remember one standalone note under 00 Inbox/ with filingIntent "auto". The server files and links it (${s.filing!.schedule}). Do not pick a folder, edit its parent or promote it.`
       :'New verified fact: search first, then remember it under 00 Inbox/ and omit filingIntent. The assigned filer promotes it.');
     lines.push(auto
-      ?'Uncertain, conflicting or unrouted: same folder, filingIntent "manual" and a review_reason.'
+      ?'Any other new note: same folder with filingIntent "manual", because automatic filing takes only verified private notes. Add a review_reason when it is uncertain, conflicting or unrouted. The assigned filer promotes it.'
       :'Uncertain, conflicting or unrouted: same folder, with a review_reason.');
     lines.push('No tool writes a new note straight into Projects, Areas or Resources.');
     if(s.accept.has('update'))lines.push('A filed note is wrong, out of date or needs a link: correct that note with update_memory. Do not save a second one that disagrees. A note still in the Inbox cannot be corrected: save a new one that opens with "Updates [[note name]]".');
