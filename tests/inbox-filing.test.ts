@@ -7,6 +7,8 @@ import {BrainStore} from '../server/store.ts';
 import {InboxFiling,withExtraRoutes} from '../server/inbox-filing.ts';
 import {createMemoryMcp} from '../server/mcp.ts';
 import {registerMemory} from '../server/mcp-memory.ts';
+import {relinkMarkdown} from '../server/promotion.ts';
+import {parseNote} from '../server/vault.ts';
 import {Intake} from '../server/intake.ts';
 import {intakePolicySchema} from '../server/policy.ts';
 
@@ -241,4 +243,30 @@ test('extra routes are appended to the main filing setting, and a bad extra list
   assert.equal((await store.operation(op.id))?.filingResult?.reason,'ROUTE_REQUIRED');
   assert.equal((await new InboxFiling(store,merged,active).runNow(now)).filed,1);
   assert.equal((await store.inspect(target)).sources.length,1);
+});
+test('filing rewrites links in filed notes that point at the moving Inbox note, but not links from other Inbox notes',async t=>{
+  const {store,save,worker}=await setup(t);
+  const linker='02 Areas/Example/Linker.md';
+  await writeFile(join(store.vault,linker),header+'---\n# Linker\nSee [[00 Inbox/A|the record]] and [[00 Inbox/A#Details]].\n');
+  const op=await save();
+  assert.equal((await worker().runDue(now)).filed,1);
+  assert.equal((await store.operation(op.id))?.filingResult?.status,'filed');
+  const after=await store.inspect(linker);
+  assert.match(after.markdown,/See \[\[02 Areas\/Example\/A\|the record\]\] and \[\[02 Areas\/Example\/A#Details\]\]\./);
+  assert.deepEqual(after.links,[target]);
+  assert.deepEqual(after.unresolved,[]);
+});
+test('an Inbox note linking by its Inbox path still holds the move',async t=>{
+  const {store,save,worker}=await setup(t);
+  await writeFile(join(store.vault,'00 Inbox/Pointer.md'),header+'type: fact\nstatus: inbox\nconfidence: verified\n---\n# Pointer\nSee [[00 Inbox/A]].\n');
+  const op=await save();
+  await worker().runDue(now);
+  assert.equal((await store.operation(op.id))?.filingResult?.reason,'CHECK_LINKS');
+  assert.match((await store.inspect('00 Inbox/Pointer.md')).markdown,/\[\[00 Inbox\/A\]\]/);
+});
+test('relinkMarkdown keeps aliases and headings and leaves other links alone',()=>{
+  const notes=[parseNote('00 Inbox/A.md','# A\n',''),parseNote('02 Areas/Example/Other.md','# Other\n','')];
+  const note=parseNote('02 Areas/Example/L.md','# L\n[[00 Inbox/A|x]] [[A#h]] [[Other]] `[[00 Inbox/A]]`\n','');
+  assert.equal(relinkMarkdown([...notes,note],note,'00 Inbox/A.md','02 Areas/Example/A.md'),
+    '# L\n[[02 Areas/Example/A|x]] [[02 Areas/Example/A#h]] [[Other]] `[[00 Inbox/A]]`\n');
 });

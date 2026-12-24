@@ -7,7 +7,7 @@ import type {FilingResult,Note,Operation,Source,WorkItem} from '../src/shared.ts
 import {dayKey} from './filing-worker.ts';
 import {routesSchema} from './filing-rules.ts';
 import {hasProhibitedMaterial,managedNote,type Principal} from './policy.ts';
-import {promotionLinkChanges} from './promotion.ts';
+import {relinkPlan} from './promotion.ts';
 import type {BrainStore} from './store.ts';
 import {parseNote,revision,validatePath} from './vault.ts';
 
@@ -29,7 +29,9 @@ export function withExtraRoutes(raw:string,extra?:string){
   try{
     const routes=config.shape.routes.parse(JSON.parse(extra));
     const base=JSON.parse(raw);
-    return JSON.stringify({...base,routes:[...(Array.isArray(base?.routes)?base.routes:[]),...routes]});
+    const merged=JSON.stringify({...base,routes:[...(Array.isArray(base?.routes)?base.routes:[]),...routes]});
+    config.parse(JSON.parse(merged));
+    return merged;
   }catch{
     console.warn(JSON.stringify({event:'brain_inbox_extra_routes_ignored',reason:'invalid_configuration'}));
     return raw;
@@ -186,17 +188,23 @@ export class InboxFiling {
           if(!plan){
             const markdown=prepared(current,a.notes,route.hub,day,pinned,original.sources);
             const destination=parseNote(target,markdown,'');
-            requireCheck(!promotionLinkChanges(a.notes,current,destination).length,'CHECK_LINKS');
+            requireCheck(relinkPlan(a.notes,current,destination),'CHECK_LINKS');
             plan={nonce:randomUUID(),id:original.id,job:job.id,hub:route.hub,day,stage:destination.revision,target};
             store.db.prepare('INSERT OR REPLACE INTO inbox_filing VALUES(?,?,?)').run(job.id,day,JSON.stringify(plan));
           }
           const markdown=staged?.proposed??prepared(current,a.notes,route.hub,plan.day,pinned,original.sources);
-          requireCheck(revision(markdown)===plan.stage&&
-            !promotionLinkChanges(a.notes,current,parseNote(target,markdown,'')).length,'CHECK_LINKS');
+          const relinks=revision(markdown)===plan.stage&&relinkPlan(a.notes,current,parseNote(target,markdown,''));
+          requireCheck(relinks,'CHECK_LINKS');
           const sources=original.sources;
           const stage=staged??await a.stage({path:job.path,expectedRevision:job.revision,
             markdown,sources,idempotencyKey:'stage-'+plan.nonce},guard,original.id);
           requireCheck(stage.status==='applied'&&stage.revision===plan.stage,'STAGE_PENDING');
+          // Point links in already-filed notes at the new path before the move.
+          for(const path of relinks){
+            const linker=a.notes.find(n=>n.path===path)!;
+            const relinked=await a.relink(linker,job.path,target,sources,'relink-'+plan.nonce+'-'+revision(path).slice(0,16),guard,original.id);
+            requireCheck(relinked.status==='applied'||relinked.status==='duplicate','RELINK_PENDING');
+          }
           guard();
           const move=await a.move({sourcePath:job.path,path:target,markdown,sources,
             expectedRevision:stage.revision,idempotencyKey:'move-'+(plan.moveNonce??plan.nonce)},guard,original.id);
