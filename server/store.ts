@@ -653,7 +653,7 @@ export class BrainStore {
     refresh:()=>Promise<Note[]>;
     recover:(id:string,guard:()=>void)=>Promise<void>;
     stage:(input:RememberInput,guard:()=>void,id:string)=>Promise<Operation>;
-    move:(input:z.infer<typeof promoteSchema>,guard:()=>void,id:string)=>Promise<Operation>;
+    move:(input:z.infer<typeof promoteSchema>,guard:()=>void,id:string,refile?:boolean)=>Promise<Operation>;
     connect:(hub:Note,target:string,sources:Source[],key:string,guard:()=>void)=>Promise<Operation>;
     relink:(note:Note,from:string,to:string,sources:Source[],key:string,guard:()=>void,id:string)=>Promise<Operation>;
   })=>Promise<T>):Promise<T>{
@@ -663,7 +663,7 @@ export class BrainStore {
         notes:await this.scan(),refresh:()=>this.scan(),
         recover:async(id,guard)=>{guard();await this.recoverPromotions(await this.index.refresh(),{id,guard});},
         stage:(input,guard,id)=>this.rememberUnlocked(input,'Brain filing',guard,undefined,id),
-        move:(input,guard,id)=>this.promoteUnlocked(input,'Brain filing',guard,id),
+        move:(input,guard,id,refile)=>this.promoteUnlocked(input,'Brain filing',guard,id,refile),
         connect:(hub,target,sources,idempotencyKey,guard)=>this.rememberUnlocked({
           path:hub.path,markdown:hub.markdown+connectionMarkdown(hub.path,target),
           expectedRevision:hub.revision,sources,idempotencyKey
@@ -678,17 +678,36 @@ export class BrainStore {
   promote(raw:z.infer<typeof promoteSchema>,actor:string):Promise<Operation>{
     return this.exclusive(()=>this.promoteUnlocked(raw,actor));
   }
-  private async promoteUnlocked(raw:z.infer<typeof promoteSchema>,actor:string,check?:()=>void,engineSourceId?:string):Promise<Operation>{
+  // A note this service filed may be moved again by the service only while
+  // every applied change since its filing move is the service's own write and
+  // the file still matches the last one, so no edit by a person or app moves.
+  refilable(path:string,engineSourceId:string,currentRevision:string){
+    if(isCaptureInbox(path)||!['projects','areas','resources'].includes(folderFor(path)))return false;
+    const ops:Operation[]=this.db.prepare("SELECT payload FROM operations WHERE json_extract(payload,'$.path')=? ORDER BY rowid").all(path).map(r=>JSON.parse(String(r.payload)));
+    const start=ops.findLastIndex(op=>op.promotion&&op.status==='applied'&&op.engineSourceId===engineSourceId&&op.actor==='Brain filing');
+    if(start<0)return false;
+    let last=ops[start].revision;
+    for(const op of ops.slice(start+1)){
+      if(op.status!=='applied')continue;
+      if(op.actor!=='Brain filing'||op.undo||op.promotion||op.before===null||revision(op.before)!==last)return false;
+      last=op.revision;
+    }
+    return last===currentRevision;
+  }
+  private async promoteUnlocked(raw:z.infer<typeof promoteSchema>,actor:string,check?:()=>void,engineSourceId?:string,refile?:boolean):Promise<Operation>{
     const input=promoteSchema.parse(raw),destination=this.assertCandidate(input,true);
     if(isManagedMemory(input.sourcePath))throw new RetentionDenied();
     if(this.writeMode==='direct'&&input.sources.some(s=>!s.excerpt?.trim()))throw Error('Promotion requires verified source excerpts');
     const fingerprint=revision(JSON.stringify({...input,claimToken:undefined,assessment:input.assessment?{...input.assessment,claimToken:undefined}:undefined}));
     const existing=this.db.prepare('SELECT fingerprint,payload FROM operations WHERE idem=?').get(input.idempotencyKey);
     if(existing){if(existing.fingerprint!==fingerprint)throw Error('Idempotency key reused with different content');const prior:Operation=JSON.parse(existing.payload as string);this.assertRetry(prior);await this.scan();return this.operationRecord(prior.id)!;}
-    if((this.writeMode==='inbox-first'?!isCaptureInbox(input.sourcePath):folderFor(input.sourcePath)!=='inbox')||!['projects','areas','resources'].includes(folderFor(input.path)))throw Error('Promotion must file an Inbox note into Projects, Areas or Resources');
+    const refiling=!!refile&&!!engineSourceId&&actor==='Brain filing'&&this.writeMode==='inbox-first'&&input.sourcePath!==input.path;
+    if(refile&&!refiling)throw new RetentionDenied();
+    if(!refiling&&(this.writeMode==='inbox-first'?!isCaptureInbox(input.sourcePath):folderFor(input.sourcePath)!=='inbox')||!['projects','areas','resources'].includes(folderFor(input.path)))throw Error('Promotion must file an Inbox note into Projects, Areas or Resources');
     const sourcePath=await safePath(this.vault,input.sourcePath,true),target=await safePath(this.vault,input.path,true);
     if(!(await stat(dirname(target))).isDirectory())throw Error('Destination folder must already exist');
     const notes=await this.scan(),source=notes.find(n=>n.path===input.sourcePath);if(!source)throw Error('Inbox source not found');
+    if(refiling&&!this.refilable(source.path,engineSourceId!,source.revision))throw new RetentionDenied();
     if(!engineSourceId&&this.inboxOwner(source.path,source.revision)?.filingIntent==='auto')throw Error('Service owns automatic filing');
     const previousText=await readOptional(target);
     const previous=previousText===null?undefined:parseNote(input.path,previousText,'');

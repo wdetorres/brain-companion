@@ -214,8 +214,8 @@ test('file now retries today\'s holds with the nightly checks and leaves the nig
   assert.equal((await store.operation(op.id))?.filingResult?.reason,'ROUTE_REQUIRED');
   assert.equal((await worker().runDue(now)).processed,0);
   const filer=worker();
-  assert.deepEqual(await filer.runNow(now),{processed:1,filed:1,held:0,link_pending:0,remaining:0});
-  assert.deepEqual(await filer.runNow(now),{processed:0,filed:0,held:0,link_pending:0,remaining:0});
+  assert.deepEqual(await filer.runNow(now),{processed:1,filed:1,held:0,link_pending:0,remaining:0,refiled:0});
+  assert.deepEqual(await filer.runNow(now),{processed:0,filed:0,held:0,link_pending:0,remaining:0,refiled:0});
   assert.equal(store.db.prepare("SELECT value FROM metadata WHERE key='inbox-day'").get()?.value,'2026-04-10');
   assert.equal((await store.inspect(target)).sources.length,1);
 });
@@ -223,7 +223,7 @@ test('file now tries each held note once per day and reports what is left',async
   const {store,save,worker}=await setup(t);
   for(const id of ['A','B'])await save(request(id));
   const filer=worker([],undefined,[{...route,scope:'personal'}]);
-  assert.deepEqual(await filer.runNow(now),{processed:2,filed:0,held:2,link_pending:0,remaining:0});
+  assert.deepEqual(await filer.runNow(now),{processed:2,filed:0,held:2,link_pending:0,remaining:0,refiled:0});
   assert.equal((await filer.runNow(now)).processed,0);
   assert.equal(store.db.prepare("SELECT value FROM metadata WHERE key='inbox-day'").get(),undefined);
   assert.equal((await worker().runDue(next)).filed,2);
@@ -279,4 +279,79 @@ test('a referring note the engine may not change holds the move before any link 
   await worker().runDue(now);
   assert.equal((await store.operation(op.id))?.filingResult?.reason,'CHECK_LINKS');
   assert.match((await store.inspect(filed)).markdown,/\[\[00 Inbox\/A\]\]/);
+});
+
+const project='01 Projects/Demo/Demo.md',projectTarget='01 Projects/Demo/A.md';
+async function projectHub(store:BrainStore,extra='type: project\nproject: true\n',sensitivity='normal'){
+  await mkdir(join(store.vault,'01 Projects/Demo'),{recursive:true});
+  await writeFile(join(store.vault,project),header.replace('career','personal').replace('normal',sensitivity)+extra+'---\n# Demo\nProject hub\n');
+}
+test('a note that names a project hub as its Parent files into that project and the hub links back',async t=>{
+  const {store,save,worker}=await setup(t);
+  await projectHub(store);
+  const op=await save(request('A','Parent: [[01 Projects/Demo/Demo]]\nExample evidence'));
+  assert.equal((await worker().runDue(now)).filed,1);
+  assert.equal((await store.operation(op.id))?.filingResult?.path,projectTarget);
+  const filed=await store.inspect(projectTarget);
+  assert.deepEqual(filed.links,[project]);
+  assert.doesNotMatch(filed.markdown,/02 Areas\/Example/);
+  assert.ok((await store.inspect(project)).links.includes(projectTarget));
+  assert.equal((await store.inspect(hub)).markdown,initial);
+});
+test('a project hub with other labels takes the note into its folder without a link written into the hub',async t=>{
+  const {store,save,worker}=await setup(t);
+  await projectHub(store,undefined,'private');
+  const before=await readFile(join(store.vault,project),'utf8');
+  await save(request('A','Parent: [[01 Projects/Demo/Demo]]\nExample evidence'));
+  assert.equal((await worker().runDue(now)).filed,1);
+  assert.deepEqual((await store.inspect(projectTarget)).links,[project]);
+  assert.equal(await readFile(join(store.vault,project),'utf8'),before);
+});
+test('a Parent that is not a hub, is in another scope, or is one of two projects leaves the route as it was',async t=>{
+  const cases:[string,(store:BrainStore)=>Promise<void>,string][]=[
+    ['not a hub',store=>projectHub(store,''),'Parent: [[01 Projects/Demo/Demo]]'],
+    ['another scope',async store=>{await projectHub(store);await writeFile(join(store.vault,project),header+'type: project\n---\n# Demo\n');},
+      'Parent: [[01 Projects/Demo/Demo]]'],
+    ['two projects',async store=>{
+      await projectHub(store);
+      await mkdir(join(store.vault,'01 Projects/Other'),{recursive:true});
+      await writeFile(join(store.vault,'01 Projects/Other/Other.md'),header.replace('career','personal')+'type: project\n---\n# Other\n');
+    },'Parent: [[01 Projects/Demo/Demo]]\nParent: [[01 Projects/Other/Other]]'],
+  ];
+  for(const [name,prepare,body] of cases){
+    const {store,save,worker}=await setup(t);
+    await prepare(store);
+    await save(request('A',body+'\nExample evidence'));
+    assert.equal((await worker().runDue(now)).filed,1,name);
+    assert.equal((await store.inspect(target)).path,target,name);
+  }
+});
+test('a note filed before its project hub existed moves there once, with links in filed notes kept working',async t=>{
+  const {store,save,worker}=await setup(t);
+  await projectHub(store,'');
+  const op=await save(request('A','Parent: [[01 Projects/Demo/Demo]]\nExample evidence'));
+  assert.equal((await worker().runDue(now)).filed,1);
+  const linker='02 Areas/Example/Linker.md';
+  await writeFile(join(store.vault,linker),header+'---\n# Linker\nSee [[02 Areas/Example/A|the record]].\n');
+  await projectHub(store);
+  const summary=await worker().runNow(next);
+  assert.equal(summary.refiled,1);
+  await assert.rejects(store.inspect(target));
+  const moved=await store.inspect(projectTarget);
+  assert.match(moved.markdown,/# Record A/);
+  assert.equal((await store.operation(op.id))?.filingResult?.path,projectTarget);
+  assert.match((await store.inspect(linker)).markdown,/\[\[01 Projects\/Demo\/A\|the record\]\]/);
+  assert.ok((await store.inspect(project)).links.includes(projectTarget));
+  assert.equal((await worker().runNow(new Date('2026-04-12T00:00:00Z'))).refiled,0);
+});
+test('a filed note that was edited after filing is not moved',async t=>{
+  const {store,save,worker}=await setup(t);
+  await projectHub(store,'');
+  await save(request('A','Parent: [[01 Projects/Demo/Demo]]\nExample evidence'));
+  assert.equal((await worker().runDue(now)).filed,1);
+  const text=await readFile(join(store.vault,target),'utf8');
+  await writeFile(join(store.vault,target),text+'\nA line Wilson added.\n');
+  await projectHub(store);
+  assert.equal((await worker().runNow(next)).refiled,0);
+  assert.match((await store.inspect(target)).markdown,/A line Wilson added/);
 });
