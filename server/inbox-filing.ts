@@ -64,7 +64,7 @@ export function namedParents(note:Note,notes:Note[]):string[]{
   const body=note.body.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|(`+)[\s\S]*?\1/g,'');
   // Only the link right after "Parent:" names the home. Links later on the
   // same line, such as "Related: [[...]]", are just related pages.
-  for(const m of body.matchAll(/^[ \t>*-]*\**Parent\**:\**[ \t]*\[\[([^\]|#]+)/gim)){
+  for(const m of body.matchAll(/^[ \t>*-]*\**Parent\**:\**[ \t]*\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]/gim)){
     const path=resolve(note.path,m[1].trim());
     if(path&&path!==note.path&&!out.includes(path))out.push(path);
   }

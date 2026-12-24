@@ -358,7 +358,7 @@ test('a filed note that was edited after filing is not moved',async t=>{
 test('only the first link after Parent names the home; a Related link on the same line does not',async t=>{
   const {store,save,worker}=await setup(t);
   await projectHub(store);
-  await save(request('A','Parent: [[02 Areas/Example/Example]]. Related: [[01 Projects/Demo/Demo]]\nExample evidence'));
+  await save(request('A','Parent: [[02 Areas/Example/Example]]. Related: [[01 Projects/Demo/Demo]]\nParent: [[01 Projects/Demo/Demo]\nExample evidence'));
   assert.equal((await worker().runDue(now)).filed,1);
   assert.equal((await store.inspect(target)).path,target);
   await assert.rejects(store.inspect(projectTarget));
