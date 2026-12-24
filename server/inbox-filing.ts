@@ -314,11 +314,16 @@ export class InboxFiling {
         if((JSON.parse(String(meta.value)) as FilingResult).operationId===match[1])save.run(String(meta.key),JSON.stringify(result));
     }
   }
-  private misplaced(notes:Note[],moved:Operation){
+  // The home comes from the capture as it was sent, not the filed copy, which
+  // carries the Parent line filing added for the route's hub.
+  private refilePlacement(notes:Note[],moved:Operation,original:Operation,route:Route){
+    return this.placement(parseNote(moved.path,original.proposed,''),notes,route);
+  }
+  private misplaced(notes:Note[],moved:Operation,original:Operation){
     const current=notes.find(n=>n.path===moved.path);
     const routes=current?this.settings.routes.filter(r=>r.scope===current.privacy?.scope&&r.sensitivity===current.privacy.sensitivity):[];
     if(!current||routes.length!==1)return false;
-    const {target}=this.placement(current,notes,routes[0]);
+    const {target}=this.refilePlacement(notes,moved,original,routes[0]);
     return posix.dirname(target)!==posix.dirname(moved.path)&&!notes.some(n=>n.path===target);
   }
   private async refileOne(a:Actions,moved:Operation,original:Operation,signal?:AbortSignal):Promise<'refiled'|'skipped'>{
@@ -327,7 +332,7 @@ export class InboxFiling {
     if(!current||!store.refilable(path,original.id,current.revision))return 'skipped';
     const routes=settings.routes.filter(r=>r.scope===current.privacy?.scope&&r.sensitivity===current.privacy.sensitivity);
     if(routes.length!==1)return 'skipped';
-    const route=routes[0],place=this.placement(current,a.notes,route),target=place.target;
+    const route=routes[0],place=this.refilePlacement(a.notes,moved,original,route),target=place.target;
     if(posix.dirname(target)===posix.dirname(path)||a.notes.some(n=>n.path===target))return 'skipped';
     try{validatePath(target,true);}catch{return 'skipped';}
     const hub=a.notes.find(n=>n.path===place.home);
@@ -416,7 +421,7 @@ export class InboxFiling {
     if(rows.length<25&&!signal?.aborted)await this.reconcileRefiles(signal);
     const due=rows.length<25||manual?this.refileCandidates():[];
     const index=due.length?await store.exclusive(()=>store.index.refresh()):[];
-    const misplaced=due.filter(c=>this.misplaced(index,c.moved));
+    const misplaced=due.filter(c=>this.misplaced(index,c.moved,c.original));
     for(const {moved,original} of rows.length<25?misplaced:[]){
       if(signal?.aborted||summary.processed+summary.refiled>=25)break;
       if(tried.has('refile:'+moved.id))continue;
