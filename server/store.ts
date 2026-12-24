@@ -700,12 +700,7 @@ export class BrainStore {
     // A normal note must not name stricter notes, or a reader of normal notes
     // learns those names. Links into this note need no change either way.
     if(input.sensitivity==='normal'){
-      // Front matter names notes too (supersedes, superseded_by, parent), so
-      // every wiki link in the whole file counts, not only body links.
-      const resolve=createNoteResolver(notes);
-      const named=new Set([...current.links,...(current.replaces??[]),...(current.replacedBy??[]),...(current.updates??[]),
-        ...rawLinks(current.markdown).map(raw=>resolve(current.path,raw)).filter((p):p is string=>!!p&&p!==current.path)]);
-      const stricter=[...named].filter(p=>{const n=notes.find(x=>x.path===p);return n&&n.privacy?.sensitivity!=='normal';});
+      const stricter=this.stricterNamed(notes,current.path,current.markdown);
       if(stricter.length)throw Error('This note links '+stricter.length+' note(s) that are not normal, such as '+stricter[0]+'. Remove those links first');
     }
     if(undoLinkChanges(notes,[{path:input.path,before:current.markdown,after:markdown}]).length)throw Error('This change would break links from other notes');
@@ -714,6 +709,13 @@ export class BrainStore {
       before:current.markdown,proposed:markdown,sources:input.sources,expectedRevision:input.expectedRevision};
     return this.apply(op,target,input.expectedRevision,()=>{this.save(op,input.idempotencyKey,fingerprint);return op;});
   });}
+  // Notes named anywhere in this text, front matter included (supersedes,
+  // superseded_by, parent), whose label is not normal.
+  private stricterNamed(notes:Note[],path:string,markdown:string){
+    const resolve=createNoteResolver(notes);
+    const named=new Set(rawLinks(markdown).map(raw=>resolve(path,raw)).filter((p):p is string=>!!p&&p!==path));
+    return [...named].filter(p=>{const n=notes.find(x=>x.path===p);return !!n&&n.privacy?.sensitivity!=='normal';});
+  }
   private filingUnfinished(path:string){
     if(!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inbox_filing'").get())return false;
     return !!this.db.prepare("SELECT 1 FROM inbox_filing WHERE plan IS NOT NULL AND json_extract(plan,'$.target')=?").get(path);
@@ -731,7 +733,10 @@ export class BrainStore {
     const notes=await this.scan();
     for(const current of notes.filter(n=>n.path===original.path||n.path===original.promotion?.sourcePath)){
       this.assertStorage(current,original.sources,principal,!!original.promotion||!isCaptureInbox(current.path));
-      if(!this.sameBoundary(current,parseNote(original.path,original.proposed,'')))throw new RetentionDenied();
+      // After a label change, the note may already carry its earlier label
+      // again (a finished undo being retried), which is just as authorized.
+      if(!this.sameBoundary(current,parseNote(original.path,original.proposed,''))&&
+        !(original.relabel&&original.before!==null&&this.sameBoundary(current,parseNote(original.path,original.before,''))))throw new RetentionDenied();
     }
     const completed=this.db.prepare("SELECT payload FROM operations WHERE json_extract(payload,'$.undo.operationId')=? AND json_extract(payload,'$.status')='applied' LIMIT 1").get(original.id);
     if(completed)return JSON.parse(completed.payload as string);
@@ -743,6 +748,10 @@ export class BrainStore {
     const scope=original.promotion?'promote':original.before===null?'new':'update';
     if(!this.accept.has(scope)){op.reason='Undo requires enabled '+scope+' writes';return finish();}
     if(input.expectedRevision!==original.revision){op.reason='Undo requires the original resulting revision; later edits must be preserved';return finish();}
+    // Undoing a change to internal makes the note normal again, so the same
+    // link check as a direct change to normal applies.
+    if(original.relabel?.from==='normal'&&original.before!==null&&this.stricterNamed(notes,original.path,original.before).length){
+      op.reason='Undo would make this note normal while it links notes that are not normal. Remove those links or change their labels first';return finish();}
     return this.applyUndo(op,notes,finish);
   });}
   private async applyUndo(op:Operation,notes:Note[],finish:()=>Operation):Promise<Operation>{

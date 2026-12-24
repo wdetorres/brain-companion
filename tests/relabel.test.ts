@@ -35,6 +35,9 @@ test('the owner can make a normal note internal, only the label line changes, an
   const undone=await store.asPrincipal(owner,()=>store.undoMemory({operationId:op.id,expectedRevision:op.revision!,reason:'Owner asked',idempotencyKey:'undo-relabel'},'client'));
   assert.equal(undone.status,'applied');
   assert.equal(await readFile(join(store.vault,hub),'utf8'),before);
+  // An exact retry of the finished undo returns it.
+  const retried=await store.asPrincipal(owner,()=>store.undoMemory({operationId:op.id,expectedRevision:op.revision!,reason:'Owner asked',idempotencyKey:'undo-relabel'},'client'));
+  assert.equal(retried.id,undone.id);
 });
 test('an internal note becomes normal only when every note it links is normal',async t=>{
   const {store,relabel}=await setup(t,'internal','# Demo\nSee [[01 Projects/Demo/Linked]].\n');
@@ -66,4 +69,14 @@ test('a link in the front matter also keeps a note from becoming normal',async t
   await writeFile(join(store.vault,hub),text.replace('type: project\n','type: project\nsuperseded_by: "[[Linked]]"\n'));
   await writeFile(join(store.vault,linked),head('internal')+'# Linked\n');
   await assert.rejects(relabel('normal'),/not normal/);
+});
+test('undoing a change to internal is held while the note links a note that is not normal',async t=>{
+  const {store,relabel}=await setup(t,'normal','# Demo\nSee [[Linked]].\n');
+  await writeFile(join(store.vault,linked),head('normal')+'# Linked\n');
+  const op=await relabel('internal');
+  await writeFile(join(store.vault,linked),head('internal')+'# Linked\n');
+  const undo=await store.asPrincipal(owner,()=>store.undoMemory({operationId:op.id,expectedRevision:op.revision!,reason:'Owner asked',idempotencyKey:'undo-held'},'client'));
+  assert.equal(undo.status,'needs_attention');
+  assert.match(undo.reason,/links notes that are not normal/);
+  assert.equal((await store.inspect(hub)).privacy?.sensitivity,'internal');
 });
