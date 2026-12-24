@@ -293,7 +293,7 @@ export class InboxFiling {
   // Finish refiles a stop interrupted, and point the filing record at the
   // new path, before looking for new ones.
   private async reconcileRefiles(signal?:AbortSignal){
-    const {store}=this,uuid=/^refile-([0-9a-f-]{36})-[0-9a-f]{16}$/;
+    const {store}=this,uuid=/^refile-([0-9a-f-]{36})-[0-9a-f]{16}(?:-r\d)?$/;
     for(const row of store.db.prepare("SELECT idem,payload FROM operations WHERE idem LIKE 'refile-%'").all()){
       const match=String(row.idem).match(uuid);
       if(!match||signal?.aborted)continue;
@@ -346,7 +346,13 @@ export class InboxFiling {
           store.privateScopes.includes(n.privacy.scope)&&!managedNote(n)&&!hasProhibitedMaterial(n.markdown)&&!store.work.active('note:'+p);
       }),'CHECK_LINKS');
       return await store.asPrincipal(principal,async()=>{
-        const key=moved.id+'-'+current.revision.slice(0,16);
+        // A move that stopped before it published keeps its key, so a later
+        // pass with the source unchanged and no destination tries a new key.
+        let key=moved.id+'-'+current.revision.slice(0,16);
+        for(let n=1;this.receipt('refile-'+key)?.status==='needs_attention';n++){
+          requireCheck(n<=3,'MOVE_PENDING');
+          key=moved.id+'-'+current.revision.slice(0,16)+'-r'+n;
+        }
         for(const p of relinks){
           const linker=a.notes.find(n=>n.path===p)!;
           const relinked=await a.relink(linker,path,target,original.sources,'refile-relink-'+key+'-'+revision(p).slice(0,16),guard,original.id);
@@ -408,15 +414,17 @@ export class InboxFiling {
     }
     // Spare room in the batch goes to moving earlier filings to their named home.
     if(rows.length<25&&!signal?.aborted)await this.reconcileRefiles(signal);
-    const due=rows.length<25?this.refileCandidates():[];
+    const due=rows.length<25||manual?this.refileCandidates():[];
     const index=due.length?await store.exclusive(()=>store.index.refresh()):[];
-    for(const {moved,original} of due.filter(c=>this.misplaced(index,c.moved))){
+    const misplaced=due.filter(c=>this.misplaced(index,c.moved));
+    for(const {moved,original} of rows.length<25?misplaced:[]){
       if(signal?.aborted||summary.processed+summary.refiled>=25)break;
       if(tried.has('refile:'+moved.id))continue;
       tried.add('refile:'+moved.id);
       if(await store.fileOne(a=>this.refileOne(a,moved,original,signal))==='refiled')summary.refiled++;
     }
-    if(manual)summary.remaining=Number(store.db.prepare(`SELECT COUNT(*) AS n ${candidates}`).get(exclude())?.n??0);
+    if(manual)summary.remaining=Number(store.db.prepare(`SELECT COUNT(*) AS n ${candidates}`).get(exclude())?.n??0)
+      +misplaced.filter(c=>!tried.has('refile:'+c.moved.id)).length;
     else if(!signal?.aborted)store.db.prepare("INSERT OR REPLACE INTO metadata VALUES('inbox-day',?)").run(day);
     return summary;
   }
