@@ -375,3 +375,17 @@ test('a filed note that stays put records why',async t=>{
   const row=store.db.prepare('SELECT value FROM metadata WHERE key=?').get('refile:'+moved);
   assert.equal(JSON.parse(String(row?.value)).reason,'EDITED_SINCE_FILING');
 });
+test('after its project hub is relabelled internal, an internal note filed there is listed on the hub',async t=>{
+  const {store,save,worker}=await setup(t);
+  store.relabelOwner=p.userId;
+  await projectHub(store);
+  const hubNote=await store.inspect(project);
+  const relabelled=await store.asPrincipal(p,()=>store.relabelMemory({path:project,expectedRevision:hubNote.revision,sensitivity:'internal',
+    reason:'Owner asked',sources:[{uri:'urn:demo:ask',observedAt:'2026-04-01T12:00:00Z',title:'Owner request'}],idempotencyKey:'relabel-demo-hub'},'client'));
+  assert.equal(relabelled.status,'applied');
+  const internal={...route,sensitivity:'internal' as const};
+  const input=request('A','Parent: [[01 Projects/Demo/Demo]]\nExample evidence');
+  await save({...input,markdown:input.markdown.replace('sensitivity: normal','sensitivity: internal')});
+  assert.equal((await worker([],undefined,[internal]).runDue(now)).filed,1);
+  assert.ok((await store.inspect(project)).links.includes(projectTarget));
+});

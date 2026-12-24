@@ -39,6 +39,7 @@ export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,
     if(!policy.ownerId||store.writeMode!=='inbox-first'||(raw&&policy.grants.some(g=>g.profile!=='v2')))throw Error();
   }catch{throw Error('Invalid memory policy or conflicting policy configuration');}
   const owner=policy.ownerId,api=new Intake(store,policy,active);
+  store.relabelOwner=owner;
   registerMemory(store,api,!!pilot);
   await store.index.refresh();
 
