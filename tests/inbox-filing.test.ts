@@ -355,3 +355,23 @@ test('a filed note that was edited after filing is not moved',async t=>{
   assert.equal((await worker().runNow(next)).refiled,0);
   assert.match((await store.inspect(target)).markdown,/A line Wilson added/);
 });
+test('only the first link after Parent names the home; a Related link on the same line does not',async t=>{
+  const {store,save,worker}=await setup(t);
+  await projectHub(store);
+  await save(request('A','Parent: [[02 Areas/Example/Example]]. Related: [[01 Projects/Demo/Demo]]\nParent: [[01 Projects/Demo/Demo]\nExample evidence'));
+  assert.equal((await worker().runDue(now)).filed,1);
+  assert.equal((await store.inspect(target)).path,target);
+  await assert.rejects(store.inspect(projectTarget));
+});
+test('a filed note that stays put records why',async t=>{
+  const {store,save,worker}=await setup(t);
+  await projectHub(store,'');
+  const op=await save(request('A','Parent: [[01 Projects/Demo/Demo]]\nExample evidence'));
+  assert.equal((await worker().runDue(now)).filed,1);
+  await writeFile(join(store.vault,target),(await readFile(join(store.vault,target),'utf8'))+'\nAn edit.\n');
+  await projectHub(store);
+  assert.equal((await worker().runNow(next)).refiled,0);
+  const moved=(await store.operation(op.id))?.filingResult?.operationId;
+  const row=store.db.prepare('SELECT value FROM metadata WHERE key=?').get('refile:'+moved);
+  assert.equal(JSON.parse(String(row?.value)).reason,'EDITED_SINCE_FILING');
+});

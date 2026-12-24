@@ -62,11 +62,12 @@ function frontmatter(note:Note):Record<string,unknown>{
 export function namedParents(note:Note,notes:Note[]):string[]{
   const resolve=createNoteResolver(notes),out:string[]=[];
   const body=note.body.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|(`+)[\s\S]*?\1/g,'');
-  for(const line of body.matchAll(/^[ \t>*-]*\**Parent\**:\**(.*)$/gim))
-    for(const m of line[1].matchAll(/\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g)){
-      const path=resolve(note.path,m[1].trim());
-      if(path&&path!==note.path&&!out.includes(path))out.push(path);
-    }
+  // Only the link right after "Parent:" names the home. Links later on the
+  // same line, such as "Related: [[...]]", are just related pages.
+  for(const m of body.matchAll(/^[ \t>*-]*\**Parent\**:\**[ \t]*\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]/gim)){
+    const path=resolve(note.path,m[1].trim());
+    if(path&&path!==note.path&&!out.includes(path))out.push(path);
+  }
   return out;
 }
 // A capture whose frontmatter omits `sources` is checked against the
@@ -328,21 +329,30 @@ export class InboxFiling {
   }
   private async refileOne(a:Actions,moved:Operation,original:Operation,signal?:AbortSignal):Promise<'refiled'|'skipped'>{
     const {store,settings}=this,path=moved.path;
-    const current=a.notes.find(n=>n.path===path);
-    if(!current||!store.refilable(path,original.id,current.revision))return 'skipped';
-    const routes=settings.routes.filter(r=>r.scope===current.privacy?.scope&&r.sensitivity===current.privacy.sensitivity);
-    if(routes.length!==1)return 'skipped';
-    const route=routes[0],place=this.refilePlacement(a.notes,moved,original,route),target=place.target;
-    if(posix.dirname(target)===posix.dirname(path)||a.notes.some(n=>n.path===target))return 'skipped';
-    try{validatePath(target,true);}catch{return 'skipped';}
-    const hub=a.notes.find(n=>n.path===place.home);
-    if(!this.homeHub(hub,route.hubScope)||!boundary(current,route.scope,route.sensitivity)||
-      !store.privateScopes.includes(route.scope)||!store.privateScopes.includes(route.hubScope))return 'skipped';
-    const origin=store.db.prepare('SELECT clientId,userId FROM intake_origins WHERE id=? AND governed=0').get(original.id);
-    if(!origin)return 'skipped';
-    const principal={clientId:String(origin.clientId),userId:String(origin.userId)};
-    const guard=()=>requireCheck(!signal?.aborted&&this.active(principal),'POLICY_WAIT');
+    // Why a filed note stayed put is kept beside its filing record.
+    const skip=(reason:string)=>{
+      store.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('refile:'+moved.id,JSON.stringify({status:'held',reason,path}));
+      return 'skipped' as const;
+    };
     try{
+      const found=a.notes.find(n=>n.path===path);
+      requireCheck(found,'SOURCE_CHANGED');
+      const current:Note=found;
+      requireCheck(store.refilable(path,original.id,current.revision),'EDITED_SINCE_FILING');
+      const routes=settings.routes.filter(r=>r.scope===current.privacy?.scope&&r.sensitivity===current.privacy.sensitivity);
+      requireCheck(routes.length===1,'ROUTE_REQUIRED');
+      const route=routes[0],place=this.refilePlacement(a.notes,moved,original,route),target=place.target;
+      requireCheck(posix.dirname(target)!==posix.dirname(path),'IN_PLACE');
+      requireCheck(!a.notes.some(n=>n.path===target),'POSSIBLE_DUPLICATE');
+      validatePath(target,true);
+      const hub=a.notes.find(n=>n.path===place.home);
+      requireCheck(this.homeHub(hub,route.hubScope),'HUB_REQUIRED');
+      requireCheck(boundary(current,route.scope,route.sensitivity)&&
+        store.privateScopes.includes(route.scope)&&store.privateScopes.includes(route.hubScope),'POLICY_WAIT');
+      const origin=store.db.prepare('SELECT clientId,userId FROM intake_origins WHERE id=? AND governed=0').get(original.id);
+      requireCheck(origin,'SOURCE_CHECK_REQUIRED');
+      const principal={clientId:String(origin.clientId),userId:String(origin.userId)};
+      const guard=()=>requireCheck(!signal?.aborted&&this.active(principal),'POLICY_WAIT');
       guard();
       const relinks=relinkPlan(a.notes,current,parseNote(target,current.markdown,''));
       requireCheck(relinks&&relinks.every(p=>{
@@ -375,9 +385,14 @@ export class InboxFiling {
         if(place.link&&home&&boundary(home,route.hubScope,route.sensitivity)&&!home.links.includes(target)&&
           Buffer.byteLength(home.markdown+connectionMarkdown(home.path,target))<=131072)
           await a.connect(home,target,original.sources,'refile-link-'+key,guard);
+        store.db.prepare('DELETE FROM metadata WHERE key=?').run('refile:'+moved.id);
         return 'refiled' as const;
       });
-    }catch{return 'skipped';}
+    }catch(error){
+      const reason=error instanceof Hold?error.message:'CHECK_REQUIRED';
+      console.info(JSON.stringify({event:'brain_refile_held',reason}));
+      return skip(reason);
+    }
   }
   // Owner-requested passes reuse the nightly checks without touching the
   // nightly day marker. Each note is tried once per manual day, so repeated
