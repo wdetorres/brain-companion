@@ -49,7 +49,13 @@ export function Recall({ csrf, demo, notes, onOpen }: { csrf: string; demo: bool
       {result.warning && <p className="recall-warning" role="status"><TriangleAlert size={17} aria-hidden="true" /><span>{result.warning}</span></p>}
       {!!result.conflicts.length && <section className="recall-conflicts"><h3><TriangleAlert size={16} aria-hidden="true" />Check these conflicts first<span>{result.conflicts.length}</span></h3><p className="recall-caption">Keep the disagreement visible in your answer; inspect sources and dates.</p>{cards(result.conflicts)}</section>}
       <h3>Useful evidence <span>{result.evidence.length}</span></h3>{cards(result.evidence)}
-      {!result.evidence.length && <p className="recall-empty">{result.status === 'unavailable' ? 'Evidence review is unavailable.' : 'No useful evidence in this shortlist. Broaden the question or use keyword search.'}</p>}
+      {!result.evidence.length && <p className="recall-empty">{result.status === 'unavailable' ? 'Evidence review is unavailable.' : result.status === 'local' ? 'Your best match is a private note, so nothing was sent for review.' : 'No useful evidence in this shortlist. Broaden the question or use keyword search.'}</p>}
+      {!!result.local?.length && <section><h3>Found on this server, not reviewed <span>{result.local.length}</span></h3>{result.local.map(note => <article className="recall-card" key={note.path}>
+        <button className="text-button" onClick={() => onOpen(note.path)}>{note.title}<ArrowUpRight size={15} aria-hidden="true" /></button>
+        <small>{note.asOf ? note.asOf + ' · ' : ''}{note.path}</small>
+        <p>{note.body.slice(0, 500)}{note.body.length > 500 ? '…' : ''}</p>
+        {note.newer.map(n => <small key={n.path}>{n.replaces ? 'Replaced by ' : 'Updated by '}<button className="text-button" onClick={() => onOpen(n.path)}>{n.title}</button></small>)}
+      </article>)}</section>}
       <p className="recall-caption">{result.search} · {result.excluded} excluded. Scores are model judgments, not proof.</p>
     </div>}</div>
   </div></section>;

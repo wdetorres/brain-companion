@@ -23,9 +23,21 @@ export function folderFor(path:string):string {
   const first=path.split('/')[0].replace(/^\d+[\s._-]*/,'').toLowerCase();
   return first.startsWith('project')?'projects':first.startsWith('area')?'areas':first.startsWith('resource')?'resources':first.startsWith('archive')?'archives':first.startsWith('inbox')?'inbox':first.startsWith('_')?'system':'brain';
 }
+const withoutCode=(body:string)=>body.replace(/```[\s\S]*?```/g,'').replace(/~~~[\s\S]*?~~~/g,'').replace(/`[^`\n]*`/g,'');
 export function rawLinks(body:string):string[] {
-  const clean=body.replace(/```[\s\S]*?```/g,'').replace(/~~~[\s\S]*?~~~/g,'').replace(/`[^`\n]*`/g,'');
+  const clean=withoutCode(body);
   return [...clean.matchAll(/!?\[\[([^\]|]+)(?:\|[^\]]*)?\]\]|(?<!!)\[[^\]]*\]\(([^\s)]+)(?:\s+"[^"]*")?\)/g)].map(m=>(m[1]||m[2]).split('#')[0]).filter(v=>v&&!/^[a-z][a-z\d+.-]*:/i.test(v));
+}
+// Notes say how they relate to older ones in two ways: explicit front matter
+// (supersedes, superseded_by) or a line that opens with a phrase such as
+// "Updates [[older note]]". The phrase never marks the older note as replaced.
+const updatePhrase=/^[\s>*_-]*(?:this (?:note )?)?(?:updates|supersedes|replaces|corrects|answers|resolves|closes|follows up)\b[^\n]{0,160}?\[\[([^\]|#\n]+)/i;
+function linkTargets(value:unknown):string[] {
+  return (Array.isArray(value)?value:[value]).filter((v):v is string=>typeof v==='string')
+    .map(v=>v.replace(/^\s*\[\[|\]\]\s*$/g,'').split(/[|#]/)[0].trim()).filter(v=>v&&v.length<=512).slice(0,20);
+}
+function dayOf(...values:unknown[]):string|undefined {
+  for(const v of values){const m=typeof v==='string'?v.match(/^\d{4}-\d{2}-\d{2}/):undefined;if(m)return m[0];}
 }
 export type CachedNote = { signature:string; note:Note };
 export const noteSignature = (stat:Stats) => [stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
@@ -74,7 +86,14 @@ export function parseNote(path:string, markdown:string, modifiedAt:string):Note 
   const eligible = ordinaryPath && !invalidPrivacy && !managedNote({path,markdown}) && !hasProhibitedMaterial(markdown);
   const privatePersonalStorage = eligible && scope==='personal' && sensitivity==='high' && portability==='private' && meta.contains_client_data===false;
   const assessmentAllowed = eligible && meta.contains_client_data !== true && ['','normal','public','personal'].includes(sensitivity) && ['', 'portable'].includes(portability) && (!/^(work|client)/.test(scope) || portability === 'portable');
-  return {path,privacy,invalidPrivacy,assessmentAllowed,privatePersonalStorage,reviewReason:typeof meta.review_reason==='string'?meta.review_reason.slice(0,1000):undefined,category:categories.includes(meta.memory_category ?? meta.type) ? (meta.memory_category ?? meta.type) as MemoryCategory : undefined,title:typeof meta.title==='string'?meta.title:body.match(/^#\s+(.+)$/m)?.[1]||basename(path,'.md'),folder:folderFor(path),markdown,body,revision:revision(markdown),links:[],unresolved:[],tags:Array.isArray(meta.tags)?meta.tags.filter((s:unknown)=>typeof s==='string'):[],sources,modifiedAt};
+  const words=(value:unknown)=>(Array.isArray(value)?value:[value]).filter((v):v is string=>typeof v==='string'&&!!v.trim()).slice(0,40);
+  const relations={replaces:linkTargets(meta.supersedes),replacedBy:linkTargets(meta.superseded_by),
+    updates:withoutCode(body).split('\n').map(line=>line.match(updatePhrase)?.[1].trim()).filter((v):v is string=>!!v).slice(0,20)};
+  const type=String(meta.type??'').trim().toLowerCase();
+  const about={asOf:dayOf(meta.updated,meta.source_date,meta.created),status:typeof meta.status==='string'?meta.status.slice(0,64):undefined,
+    confidence:typeof meta.confidence==='string'?meta.confidence.slice(0,64):undefined,index:['index','hub'].includes(type)||undefined,
+    aliases:words(meta.aliases).map(v=>v.slice(0,200)),relations};
+  return {...about,path,privacy,invalidPrivacy,assessmentAllowed,privatePersonalStorage,reviewReason:typeof meta.review_reason==='string'?meta.review_reason.slice(0,1000):undefined,category:categories.includes(meta.memory_category ?? meta.type) ? (meta.memory_category ?? meta.type) as MemoryCategory : undefined,title:typeof meta.title==='string'?meta.title:body.match(/^#\s+(.+)$/m)?.[1]||basename(path,'.md'),folder:folderFor(path),markdown,body,revision:revision(markdown),links:[],unresolved:[],tags:Array.isArray(meta.tags)?meta.tags.filter((s:unknown)=>typeof s==='string'):[],sources,modifiedAt};
 }
 export async function readVault(root:string, cache?:Map<string,CachedNote>):Promise<Note[]> {
   const files:string[]=[];
@@ -91,6 +110,9 @@ export async function readVault(root:string, cache?:Map<string,CachedNote>):Prom
   for(const n of notes){for(const raw of rawLinks(n.body)){
     const match=resolveLink(n.path,raw);
     if(match&&match!==n.path)n.links.push(match);else if(!match)n.unresolved.push(raw);
-  } n.links=[...new Set(n.links)];n.unresolved=[...new Set(n.unresolved)];}
+  } n.links=[...new Set(n.links)];n.unresolved=[...new Set(n.unresolved)];
+    const resolved=(targets:string[]|undefined)=>[...new Set((targets??[]).map(t=>resolveLink(n.path,t)).filter((p):p is string=>!!p&&p!==n.path))];
+    n.replaces=resolved(n.relations?.replaces);n.replacedBy=resolved(n.relations?.replacedBy);n.updates=resolved(n.relations?.updates);
+  }
   return notes;
 }

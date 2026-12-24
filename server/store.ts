@@ -14,7 +14,7 @@ import { NoteIndex } from './note-index.ts';
 import { WorkQueue } from './work.ts';
 import { createNoteFile, promotionLinkChanges, relinkMarkdown, undoLinkChanges, readOptional, syncDirectory } from './promotion.ts';
 import { categories } from '../src/shared.ts';
-import type { FilingResult, Source, WorkItem, BrainSnapshot, Judge, Note, Operation, RememberInput, RecallJudge, ConnectionJudge, Connection, MemoryCategory, RecallResult, RecallHit, AssessMemoryInput, Assessment, AssessmentNote, WriteAssessor } from '../src/shared.ts';
+import type { FilingResult, Source, WorkItem, BrainSnapshot, Judge, Note, Operation, RememberInput, RecallJudge, ConnectionJudge, Connection, MemoryCategory, RecallResult, RecallHit, SearchHit, AssessMemoryInput, Assessment, AssessmentNote, WriteAssessor } from '../src/shared.ts';
 
 type Origin = Principal & { governed:number };
 const safeRevision=z.string().max(100).refine(s=>!hasProhibitedMaterial(s),'Invalid revision');
@@ -236,9 +236,9 @@ export class BrainStore {
     if(this.hasGovernedRecords&&!this.intakePolicy)this.intakePolicy={version:'policy-missing',grants:[]};
     this.db.exec('CREATE TABLE IF NOT EXISTS connections (id TEXT PRIMARY KEY, payload TEXT NOT NULL)');
     this.db.exec('CREATE TABLE IF NOT EXISTS assessments (id TEXT PRIMARY KEY, idem TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, payload TEXT NOT NULL, progress TEXT NOT NULL DEFAULT \'{}\')');this.writeAssessor=options.writeAssessor;
-    if(this.db.prepare('SELECT value FROM metadata WHERE key=?').get('noteParserVersion')?.value!=='6'){
+    if(this.db.prepare('SELECT value FROM metadata WHERE key=?').get('noteParserVersion')?.value!=='7'){
       this.db.exec('DROP TABLE IF EXISTS note_index; DROP TABLE IF EXISTS note_fts');
-      this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('noteParserVersion','6');
+      this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('noteParserVersion','7');
     }
     this.index=new NoteIndex(this.db,this.vault);
     this.work=new WorkQueue(this.db);
@@ -438,35 +438,48 @@ export class BrainStore {
     const parts:string[]=[];for(const path of ['BRAIN.md','AGENTS.md','CONTEXT.md','PARA.md']){const text=await readOptional(await safePath(this.vault,path));if(text!==null){if(Buffer.byteLength(text)>65536)throw Error('Policy is too large; inspect its file directly');parts.push('# '+path+'\n\n'+text);}}return parts.join('\n\n')||'No vault-specific policy files are present. Follow brain://guide and the owner-authorized scope.';});}
   private visibleNote(n:Note){
     if(!this.principal)return n;
-    const links=n.links.filter(path=>{
+    const visible=(paths:string[]|undefined)=>paths?.filter(path=>{
       if(isManagedMemory(path))return false;
       if(!this.hasGovernedRecords)return true;
       const row=this.db.prepare('SELECT payload FROM note_index WHERE path=?').get(path);
       return !!row&&this.readable(JSON.parse(String(row.payload)));
     });
-    return {...n,links};
+    return {...n,links:visible(n.links)!,replaces:visible(n.replaces),replacedBy:visible(n.replacedBy),updates:visible(n.updates)};
   }
-  search(query:string,limit=12,category?:MemoryCategory):Promise<Note[]>{return this.exclusive(async()=>{
+  search(query:string,limit=12,category?:MemoryCategory,alternatives:string[]=[]):Promise<SearchHit[]>{return this.exclusive(async()=>{
     await this.index.refresh();
-    return this.index.search(query,-1,category).filter(n=>this.readable(n)).slice(0,Math.min(20,Math.max(1,limit)))
-      .map(n=>({...this.visibleNote(n),body:n.body.slice(0,1200),markdown:n.markdown.slice(0,1200)}));
+    return this.localHits([query,...alternatives],Math.min(20,Math.max(1,limit)),category);
   });}
+  private localHits(phrasings:string[],limit:number,category?:MemoryCategory,skip?:Set<string>):SearchHit[]{
+    const ranked=this.index.rank(phrasings,{category,allow:n=>this.readable(n)}).filter(r=>!skip?.has(r.note.path)).slice(0,limit);
+    return this.index.present(ranked,phrasings,1500).map(({relations,replaces,replacedBy,updates,...hit})=>({...hit,links:this.visibleNote(hit).links}));
+  }
+  // Private notes never leave the server, so they come back as local matches
+  // beside the reviewed evidence. When the best match is private, the question
+  // is most likely about private context and stays on the server as well.
   recall(query:string,category?:MemoryCategory):Promise<RecallResult>{return this.exclusive(async()=>{
     z.string().trim().min(1).max(1000).parse(query);if(category)z.enum(categories).parse(category);
     await this.index.refresh();
-    const selected=hasProhibitedMaterial(query)?[]:this.index.search(query,-1,category,true).filter(n=>this.assessable(n)).slice(0,8).map(n=>this.visibleNote(n));
+    const best=this.index.rank([query],{category,allow:n=>this.readable(n)})[0]?.note;
+    const selected=!best||!this.assessable(best)||hasProhibitedMaterial(query)?[]:this.index.search(query,-1,category,true).filter(n=>this.assessable(n)).slice(0,8).map(n=>this.visibleNote(n));
+    const withLocal=(result:RecallResult):RecallResult=>{
+      const local=this.localHits([query],5,category,result.status==='assessed'?new Set(selected.map(n=>n.path)):undefined);
+      const warning=[result.warning,local.length?'The local matches were not reviewed. Inspect the relevant ones before answering, and prefer the notes listed under newer.':undefined].filter(Boolean).join(' ');
+      return {...result,local,...(warning?{warning}:{})};
+    };
+    if(best&&!selected.length)return withLocal({notes:[],evidence:[],conflicts:[],excluded:0,status:'local',search:'Local search; nothing was sent for outside review'});
     const key=revision(JSON.stringify([this.principal,query,category,selected.map(n=>[n.path,n.revision])]));
-    const cached=this.recallCache.get(key);if(cached&&Date.now()-cached.at<600000)return cached.result;
+    const cached=this.recallCache.get(key);if(cached&&Date.now()-cached.at<600000)return withLocal(cached.result);
     const unavailable:RecallResult={notes:[],evidence:[],conflicts:[],excluded:0,status:'unavailable',search:'Keyword shortlist; Jev unavailable',warning:'No assessed evidence is available. Use keyword search and inspect sources before answering.'};
-    if(!this.recallJudge)return unavailable;
+    if(!this.recallJudge)return withLocal(unavailable);
     const hits:RecallHit[]=[];
     try{
       for(let i=0;i<selected.length;i+=4){const batch=await Promise.allSettled(selected.slice(i,i+4).map(async note=>({note:{...note,body:note.body.slice(0,Math.max(0,12000-(note.markdown.length-note.body.length))),markdown:note.markdown.slice(0,12000)},assessment:await this.recallJudge!(query,note,selected)})));for(const r of batch){if(r.status==='rejected')throw Error('Assessment failed');hits.push(r.value);}}
-    }catch{return unavailable;}
+    }catch{return withLocal(unavailable);}
     const evidence=hits.filter(h=>h.assessment.route==='evidence').sort((a,b)=>b.assessment.probabilities.evidence*b.assessment.probabilities.relevant-a.assessment.probabilities.evidence*a.assessment.probabilities.relevant);
     const conflicts=hits.filter(h=>h.assessment.route==='conflict');
     const result:RecallResult={notes:evidence.map(h=>h.note),evidence,conflicts,excluded:hits.length-evidence.length-conflicts.length,status:'assessed',search:'Keyword shortlist + Jev evidence review',...(conflicts.length?{warning:'Conflicting evidence found. Address these conflicts and preserve dates/scope before answering.'}:{})};
-    if(this.recallCache.size>=100)this.recallCache.delete(this.recallCache.keys().next().value!);this.recallCache.set(key,{at:Date.now(),result});return result;
+    if(this.recallCache.size>=100)this.recallCache.delete(this.recallCache.keys().next().value!);this.recallCache.set(key,{at:Date.now(),result});return withLocal(result);
   });}
   suggestConnections(path:string):Promise<Connection[]>{return this.exclusive(async()=>{
     await safePath(this.vault,path,true);if(!this.connectionJudge)throw Error('Jev is not configured');

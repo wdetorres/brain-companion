@@ -3,7 +3,11 @@ export const categories = ['preference', 'decision', 'task', 'project_fact'] as 
 export type MemoryCategory = typeof categories[number];
 export const categoryLabels: Record<MemoryCategory, string> = { preference: 'Preferences', decision: 'Decisions', task: 'Tasks', project_fact: 'Project facts' };
 export type NotePrivacy = { scope:string; sensitivity:string; portability:string; containsClientData?:boolean };
-export type Note = { privacy?: NotePrivacy; invalidPrivacy?:boolean; path: string; title: string; folder: string; markdown: string; body: string; revision: string; links: string[]; unresolved: string[]; tags: string[]; sources: Source[]; modifiedAt: string; category?: MemoryCategory; assessmentAllowed?: boolean; privatePersonalStorage?: boolean; reviewReason?:string };
+export type Note = { privacy?: NotePrivacy; invalidPrivacy?:boolean; path: string; title: string; folder: string; markdown: string; body: string; revision: string; links: string[]; unresolved: string[]; tags: string[]; sources: Source[]; modifiedAt: string; category?: MemoryCategory; assessmentAllowed?: boolean; privatePersonalStorage?: boolean; reviewReason?:string; asOf?:string; status?:string; confidence?:string; index?:boolean; aliases?:string[]; replaces?:string[]; replacedBy?:string[]; updates?:string[]; relations?:NoteRelations };
+// Raw link targets as written. The vault reader resolves them to note paths.
+export type NoteRelations = { replaces:string[]; replacedBy:string[]; updates:string[] };
+// How a hit matched, and which newer notes changed what it says.
+export type SearchHit = Note & { matched:number; missing:string[]; truncated:boolean; newer:{path:string;title:string;asOf?:string;replaces:boolean}[] };
 export type Decision = { outcome: 'new'|'update'|'duplicate'|'conflict'|'uncertain'|'not_worth_remembering'; confidence: number; model: string; usage: Record<string,number>; probabilities?: Record<string,number>; category?: MemoryCategory; worthRemembering?: boolean; questionVersion?: string; comparison?: 'exact_content'|'model' };
 export type RememberInput = { filingIntent?:'auto'|'manual'; path: string; markdown: string; sources: Source[]; expectedRevision: string|null; idempotencyKey: string; assessment?:{id:string;claimToken:string;reason:string}; relatedAssessmentId?:string };
 export type AssessMemoryInput = Omit<RememberInput,'filingIntent'|'assessment'|'relatedAssessmentId'> & { intent: 'capture'|'consolidate'|'promote'; sourcePath?: string; contextPaths?: string[] };
@@ -25,7 +29,8 @@ export type BrainSnapshot = { notes: Note[]; operations: Operation[]; connection
 export type Judge = (input: RememberInput, current: Note|undefined, related: Note[]) => Promise<Decision>;
 export type PassageAssessment = { route: 'evidence'|'conflict'|'excluded'; probabilities: Record<'relevant'|'evidence'|'conflict'|'injection',number>; model: string; usage: Record<string,number>; questionVersion: string };
 export type RecallHit = { note: Note; assessment: PassageAssessment };
-export type RecallResult = { notes: Note[]; evidence: RecallHit[]; conflicts: RecallHit[]; excluded: number; status: 'assessed'|'unavailable'; search: string; warning?: string };
+// local holds matches that were not sent for review, such as private notes.
+export type RecallResult = { notes: Note[]; evidence: RecallHit[]; conflicts: RecallHit[]; local?: SearchHit[]; excluded: number; status: 'assessed'|'local'|'unavailable'; search: string; warning?: string };
 export type RecallJudge = (query: string, note: Note, peers: Note[]) => Promise<PassageAssessment>;
 export type ConnectionAssessment = { useful: boolean; score: number; model: string; usage: Record<string,number>; questionVersion: string };
 export type ConnectionJudge = (source: Note, target: Note) => Promise<ConnectionAssessment>;
