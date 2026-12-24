@@ -20,6 +20,21 @@ const config=z.object({
   approved:z.array(z.object({operationId:z.uuid(),revision:z.string().regex(/^[a-f0-9]{64}$/)}).strict()).max(100).default([])
 }).strict();
 type Settings=z.infer<typeof config>;
+// Extra routes can be added without rewriting the main filing setting.
+// An invalid extra list is ignored so the existing routes keep working.
+// A route that overlaps an existing one makes both ambiguous, which holds
+// those notes in the Inbox rather than filing them in the wrong place.
+export function withExtraRoutes(raw:string,extra?:string){
+  if(!extra)return raw;
+  try{
+    const routes=config.shape.routes.parse(JSON.parse(extra));
+    const base=JSON.parse(raw);
+    return JSON.stringify({...base,routes:[...(Array.isArray(base?.routes)?base.routes:[]),...routes]});
+  }catch{
+    console.warn(JSON.stringify({event:'brain_inbox_extra_routes_ignored',reason:'invalid_configuration'}));
+    return raw;
+  }
+}
 type Plan={nonce:string;moveNonce?:string;id:string;job:string;hub:string;day:string;stage:string;target:string};
 type Actions=Parameters<Parameters<BrainStore['fileOne']>[0]>[0];
 class Hold extends Error{}

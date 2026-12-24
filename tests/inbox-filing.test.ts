@@ -4,7 +4,7 @@ import {mkdtemp,rm,mkdir,writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {BrainStore} from '../server/store.ts';
-import {InboxFiling} from '../server/inbox-filing.ts';
+import {InboxFiling,withExtraRoutes} from '../server/inbox-filing.ts';
 import {createMemoryMcp} from '../server/mcp.ts';
 import {registerMemory} from '../server/mcp-memory.ts';
 import {Intake} from '../server/intake.ts';
@@ -225,4 +225,20 @@ test('file now tries each held note once per day and reports what is left',async
   assert.equal((await filer.runNow(now)).processed,0);
   assert.equal(store.db.prepare("SELECT value FROM metadata WHERE key='inbox-day'").get(),undefined);
   assert.equal((await worker().runDue(next)).filed,2);
+});
+
+test('extra routes are appended to the main filing setting, and a bad extra list leaves it as it was',async t=>{
+  const {store,save}=await setup(t);
+  const main=JSON.stringify({routes:[{...route,scope:'personal'}],approved:[]});
+  assert.equal(withExtraRoutes(main),main);
+  assert.equal(withExtraRoutes(main,'not json'),main);
+  assert.equal(withExtraRoutes(main,JSON.stringify([{...route,sensitivity:'secret'}])),main);
+  const merged=withExtraRoutes(main,JSON.stringify([route]));
+  assert.deepEqual(JSON.parse(merged).routes,[{...route,scope:'personal'},route]);
+  const op=await save();
+  const active=(a:typeof p)=>a.userId===p.userId&&a.clientId===p.clientId;
+  assert.equal((await new InboxFiling(store,main,active).runNow(now)).held,1);
+  assert.equal((await store.operation(op.id))?.filingResult?.reason,'ROUTE_REQUIRED');
+  assert.equal((await new InboxFiling(store,merged,active).runNow(now)).filed,1);
+  assert.equal((await store.inspect(target)).sources.length,1);
 });

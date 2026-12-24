@@ -5,7 +5,7 @@ import {z} from 'zod';
 import {filingAuth,probeFilingModel} from './claude-auth.ts';
 import {ClaudeFiling,validFilingModel} from './claude-filing.ts';
 import {inputLimit,outputLimit} from './filing-context.ts';
-import {InboxFiling} from './inbox-filing.ts';
+import {InboxFiling,withExtraRoutes} from './inbox-filing.ts';
 import {FilingWorker} from './filing-worker.ts';
 import {routesSchema} from './filing-rules.ts';
 import {Intake} from './intake.ts';
@@ -63,7 +63,7 @@ export async function startMemoryRuntime(store:BrainStore,env:NodeJS.ProcessEnv,
 
   let inbox:InboxFiling|undefined;
   if(mode==='apply'&&pilot&&active&&env.BRAIN_INBOX_FILING){
-    try{inbox=new InboxFiling(store,env.BRAIN_INBOX_FILING,active);}
+    try{inbox=new InboxFiling(store,withExtraRoutes(env.BRAIN_INBOX_FILING,env.BRAIN_INBOX_FILING_EXTRA_ROUTES),active);}
     catch{console.warn(JSON.stringify({event:'brain_inbox_disabled',reason:'invalid_configuration'}));}
   }
   store.filing={mode:worker||inbox?mode:'off',legacyInbox:!!inbox,schedule:'02:00 Asia/Manila',providerConfigured};
