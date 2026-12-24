@@ -47,3 +47,27 @@ export function undoLinkChanges(notes:Note[],files:FileChange[],move?:{from:stri
   }
   return [...affected];
 }
+
+// Rewrite only the wiki links in one note's body that resolve to `from`, so
+// they point at `to`. Headings and aliases are kept. Other text is untouched.
+export function relinkMarkdown(notes:Note[],note:Note,from:string,to:string):string{
+  const resolve=createNoteResolver(notes),head=note.markdown.slice(0,note.markdown.length-note.body.length);
+  // Code blocks and inline code, with any number of backticks, are left
+  // exactly as written. A link the rewrite skips still holds the move.
+  const body=note.body.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|(`+)[\s\S]*?\2)|(!?\[\[)([^\]|#]+)((?:#[^\]|]*)?(?:\|[^\]]*)?\]\])/g,
+    (m,code:string|undefined,_ticks:string|undefined,open:string,raw:string,rest:string)=>
+      code!==undefined||resolve(note.path,raw)!==from?m:open+to.replace(/\.md$/,'')+rest);
+  return head+body;
+}
+// Notes outside the Inbox whose links to `source` can be rewritten before it
+// moves, or false when the move would still change a resolved link.
+export function relinkPlan(notes:Note[],source:Note,destination:Note):string[]|false{
+  const affected=promotionLinkChanges(notes,source,destination);
+  if(!affected.length)return [];
+  if(affected.some(p=>p===source.path||p===destination.path||p.startsWith('00 Inbox/')))return false;
+  const rewritten=notes.map(n=>affected.includes(n.path)?parseNote(n.path,relinkMarkdown(notes,n,source.path,destination.path),n.modifiedAt):n);
+  if(affected.some(p=>rewritten.find(n=>n.path===p)!.markdown===notes.find(n=>n.path===p)!.markdown))return false;
+  // The rewritten links point at a path that does not exist yet, so the move
+  // must then leave every other resolved link exactly as it was.
+  return promotionLinkChanges(rewritten,source,destination).length?false:affected;
+}

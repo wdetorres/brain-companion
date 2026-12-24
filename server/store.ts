@@ -12,7 +12,7 @@ import { relatedNotes, shortlist } from './retrieval.ts';
 import { folderFor, parseNote, revision, safePath } from './vault.ts';
 import { NoteIndex } from './note-index.ts';
 import { WorkQueue } from './work.ts';
-import { createNoteFile, promotionLinkChanges, undoLinkChanges, readOptional, syncDirectory } from './promotion.ts';
+import { createNoteFile, promotionLinkChanges, relinkMarkdown, undoLinkChanges, readOptional, syncDirectory } from './promotion.ts';
 import { categories } from '../src/shared.ts';
 import type { FilingResult, Source, WorkItem, BrainSnapshot, Judge, Note, Operation, RememberInput, RecallJudge, ConnectionJudge, Connection, MemoryCategory, RecallResult, RecallHit, AssessMemoryInput, Assessment, AssessmentNote, WriteAssessor } from '../src/shared.ts';
 
@@ -655,6 +655,7 @@ export class BrainStore {
     stage:(input:RememberInput,guard:()=>void,id:string)=>Promise<Operation>;
     move:(input:z.infer<typeof promoteSchema>,guard:()=>void,id:string)=>Promise<Operation>;
     connect:(hub:Note,target:string,sources:Source[],key:string,guard:()=>void)=>Promise<Operation>;
+    relink:(note:Note,from:string,to:string,sources:Source[],key:string,guard:()=>void,id:string)=>Promise<Operation>;
   })=>Promise<T>):Promise<T>{
     return this.exclusive(async()=>{
       if(this.intakePolicy||this.writeMode!=='inbox-first'||!this.allowPrivateSynthesis)throw new RetentionDenied();
@@ -666,7 +667,11 @@ export class BrainStore {
         connect:(hub,target,sources,idempotencyKey,guard)=>this.rememberUnlocked({
           path:hub.path,markdown:hub.markdown+connectionMarkdown(hub.path,target),
           expectedRevision:hub.revision,sources,idempotencyKey
-        },'Brain filing',guard,target)
+        },'Brain filing',guard,target),
+        relink:async(note,from,to,sources,idempotencyKey,guard,id)=>this.rememberUnlocked({
+          path:note.path,markdown:relinkMarkdown(await this.scan(),note,from,to),
+          expectedRevision:note.revision,sources,idempotencyKey
+        },'Brain filing',guard,undefined,id,{from,to})
       });
     });
   }
@@ -721,13 +726,17 @@ export class BrainStore {
     op.status='applied';op.reason='Promoted in server vault; device sync is separate';op.revision=revision(input.markdown);finish();this.recordCategory(op);
     this.db.prepare('DELETE FROM observed WHERE path=?').run(input.sourcePath);this.markObserved(destination);if(previous)this.completeNoteWork(op);if(job)this.work.resolve(job,'done','Promoted to '+input.path);return op;
   }
-  private async rememberUnlocked(raw:RememberInput,actor:string,beforeWrite?:()=>void,linkTarget?:string,engineSourceId?:string):Promise<Operation>{
+  private async rememberUnlocked(raw:RememberInput,actor:string,beforeWrite?:()=>void,linkTarget?:string,engineSourceId?:string,relink?:{from:string;to:string}):Promise<Operation>{
     const input=rememberSchema.parse(raw), proposed=this.assertCandidate(input,!isCaptureInbox(input.path));
-    if(this.writeMode==='inbox-first'&&!isCaptureInbox(input.path)&&!linkTarget)throw Error('Stage permanent changes in 00 Inbox/ before promoting');const target=await safePath(this.vault,input.path,true);const fingerprint=revision(JSON.stringify({...input,assessment:input.assessment?{...input.assessment,claimToken:undefined}:undefined}));
+    if(this.writeMode==='inbox-first'&&!isCaptureInbox(input.path)&&!linkTarget&&!relink)throw Error('Stage permanent changes in 00 Inbox/ before promoting');const target=await safePath(this.vault,input.path,true);const fingerprint=revision(JSON.stringify({...input,assessment:input.assessment?{...input.assessment,claimToken:undefined}:undefined}));
     const existing=this.db.prepare('SELECT payload,fingerprint FROM operations WHERE idem=?').get(input.idempotencyKey);
     if(existing){if(existing.fingerprint!==fingerprint)throw Error('Idempotency key reused with different content');const op:Operation=JSON.parse(existing.payload as string);this.assertRetry(op);if(op.status==='pending'){await this.scan();return this.operationRecord(op.id)!;}return op;}
     const notes=await this.scan();const current=notes.find(n=>n.path===input.path);
     if(!engineSourceId&&current&&this.inboxOwner(current.path,current.revision)?.filingIntent==='auto')throw Error('Service owns automatic filing');
+    // A filing move may rewrite links in notes outside the Inbox, and only the
+    // links that point at the note being moved.
+    if(relink&&(!engineSourceId||!current||isCaptureInbox(input.path)||linkTarget||input.markdown===current.markdown||
+      input.markdown!==relinkMarkdown(notes,current,relink.from,relink.to)))throw new RetentionDenied();
     if(linkTarget){
       const destination=notes.find(n=>n.path===linkTarget);
       if(!current||!destination||!this.readable(destination)||dirname(linkTarget)!==dirname(input.path)||
