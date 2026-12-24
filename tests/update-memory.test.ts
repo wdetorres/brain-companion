@@ -92,3 +92,10 @@ test('the tool is offered on an inbox-first server only',async t=>{
   t.after(async()=>{direct.close();await rm(root,{recursive:true,force:true});});
   assert.doesNotMatch(await list(direct),/"update_memory"/);
 });
+
+test('a Changes heading inside a code example is left alone',async t=>{
+  const f=await fixture(t),example='```md\n## Changes\n- old example\n```\n';
+  await writeFile(join(f.vault,plan),text+'\n'+example);
+  await f.as(async()=>f.store.updateMemory(await f.input(),'Agent'));
+  const saved=await f.read();assert.ok(saved.includes(example));assert.match(saved.slice(saved.indexOf(example)+example.length),/^\n## Changes\n- \d{4}/);
+});

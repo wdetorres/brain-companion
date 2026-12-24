@@ -25,10 +25,19 @@ function withField(header:string,name:string,value:string):string {
 }
 // Adds one dated line to the note's Changes list, starting it when absent.
 function withChange(body:string,entry:string):string {
-  const lines=body.trimEnd().split('\n'),head=lines.findIndex(l=>/^## Changes\s*$/.test(l));
+  const lines=body.trimEnd().split('\n');
+  // Lines inside a code fence are examples, never the note's own list.
+  let fence='';
+  const code=lines.map(line=>{
+    const mark=line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if(!mark)return !!fence;
+    if(!fence)fence=mark;else if(mark[0]===fence[0]&&mark.length>=fence.length)fence='';
+    return true;
+  });
+  const head=lines.findIndex((l,i)=>!code[i]&&/^## Changes\s*$/.test(l));
   if(head<0)return lines.join('\n')+'\n\n## Changes\n'+entry+'\n';
   let last=head;
-  for(let i=head+1;i<lines.length&&!/^#{1,6}\s/.test(lines[i]);i++)if(lines[i].startsWith('- '))last=i;
+  for(let i=head+1;i<lines.length&&(code[i]||!/^#{1,6}\s/.test(lines[i]));i++)if(!code[i]&&lines[i].startsWith('- '))last=i;
   lines.splice(last+1,0,entry);
   return lines.join('\n')+'\n';
 }
