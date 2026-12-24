@@ -17,7 +17,7 @@ const lineOf=(text:string)=>text.replace(/\s+/g,' ').trim();
 function withField(header:string,name:string,value:string):string {
   if(!header)return `---\n${name}: ${value}\n---\n`;
   const nl=header.includes('\r\n')?'\r\n':'\n',lines=header.split(/\r?\n/);
-  const end=lines.indexOf('---',1),at=lines.findIndex((l,i)=>i<end&&l.startsWith(name+':'));
+  const end=lines.indexOf('---',1),at=lines.findIndex((l,i)=>i<end&&new RegExp(`^(["']?)${name}\\1\\s*:`).test(l));
   if(at<0){lines.splice(end,0,`${name}: ${value}`);return lines.join(nl);}
   let next=at+1;while(next<end&&/^(?:\s|-\s)/.test(lines[next]))next++;
   lines.splice(at,next-at,`${name}: ${value}`);

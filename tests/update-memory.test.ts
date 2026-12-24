@@ -106,3 +106,10 @@ test('a new change line goes after the whole last entry, details included',async
   await f.as(async()=>f.store.updateMemory(await f.input(),'Agent'));
   assert.match(await f.read(),/- second\n  detail\n\n  more detail\n  - nested\n- \d{4}-\d{2}-\d{2}: The start time moved [^\n]*\n\nRelated: \[\[Personal\]\]\n$/);
 });
+
+test('quoted front matter names are updated, not repeated',async t=>{
+  const f=await fixture(t);await writeFile(join(f.vault,plan),text.replace('updated: 2026-05-01','"updated": 2026-05-01\n\'superseded_by\' : "[[Personal]]"'));
+  const op=await f.as(async()=>f.store.updateMemory(await f.input({supersededBy:next}),'Agent'));
+  assert.equal(op.status,'applied');
+  const saved=await f.read();assert.equal(saved.match(/updated/g)?.length,1);assert.equal(saved.match(/superseded_by/g)?.length,1);assert.match(saved,/Next plan/);
+});
