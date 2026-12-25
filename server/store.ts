@@ -13,7 +13,8 @@ import type { SearchCheck } from './search-lessons.ts';
 import { folderFor, parseNote, rawLinks, revision, safePath } from './vault.ts';
 import { NoteIndex } from './note-index.ts';
 import { WorkQueue } from './work.ts';
-import { correctedMarkdown } from './correction.ts';
+import { localDay, correctedMarkdown } from './correction.ts';
+import {cleanupItems,cleanupKinds,CleanupChoices} from './cleanup.ts';
 import { createNoteFile, promotionLinkChanges, relinkMarkdown, undoLinkChanges, readOptional, syncDirectory } from './promotion.ts';
 import { categories } from '../src/shared.ts';
 import type { FilingResult, Source, WorkItem, BrainSnapshot, Judge, Note, Operation, RememberInput, RecallJudge, ConnectionJudge, Connection, MemoryCategory, RecallResult, RecallHit, SearchHit, AssessMemoryInput, Assessment, AssessmentNote, WriteAssessor } from '../src/shared.ts';
@@ -35,6 +36,8 @@ export const updateMemorySchema=z.object({
   reason:z.string().trim().min(1).max(300),
   sources:candidateSchema.shape.sources,idempotencyKey:z.string().min(8).max(128)
 }).strict().refine(v=>v.edits.length||v.supersededBy,'Supply edits, supersededBy or both');
+export const cleanupListSchema=z.object({limit:z.number().int().min(1).max(50).default(20),kind:z.enum(cleanupKinds).optional()}).strict();
+export const cleanupKeepSchema=z.object({id:z.string().regex(/^[a-f0-9]{16}$/),keep:z.boolean().default(true)}).strict();
 export const learnSearchSchema=z.object({question:z.string().trim().min(3).max(500),path:z.string().min(1).max(512).optional(),forget:z.boolean().default(false)})
   .strict().refine(v=>v.forget!==!!v.path,'Supply the path of the note that answers, or forget');
 // Only these two labels trade places. Private and high labels never change.
@@ -47,7 +50,7 @@ export const relabelMemorySchema=z.object({
 export class BrainStore {
   readonly db:DatabaseSync; readonly vault:string; readonly judge:Judge; readonly accept:Set<string>;
   readonly index:NoteIndex;
-  readonly work:WorkQueue;
+  readonly work:WorkQueue; private readonly cleanup:CleanupChoices;
   filing?:{legacyInbox:boolean;mode:string;schedule:string;providerConfigured:boolean};
   fileNow?:(principal:Principal)=>Promise<{processed:number;filed:number;held:number;link_pending:number;remaining:number}>;
   // The Brain owner. Only they may change a note's sensitivity label.
@@ -268,7 +271,7 @@ export class BrainStore {
       this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?)').run('noteParserVersion','8');
     }
     this.index=new NoteIndex(this.db,this.vault);
-    this.work=new WorkQueue(this.db);
+    this.work=new WorkQueue(this.db);this.cleanup=new CleanupChoices(this.db);
     for(const row of this.db.prepare("SELECT id,payload FROM assessments WHERE json_extract(payload,'$.status')='assessing'").all()){
       const a:Assessment=JSON.parse(row.payload as string);a.status='unavailable';a.error='Assessment interrupted; inspect the saved candidate before continuing';
       this.db.prepare('UPDATE assessments SET payload=? WHERE id=?').run(JSON.stringify(a),row.id as string);
@@ -531,6 +534,25 @@ export class BrainStore {
     const newer=this.index.rank([question],{allow:n=>this.readable(n)}).find(r=>r.note.path===path)?.newer??[];
     return {status:'learned',before,now:this.lessonRank(question,note.path),...(newer.length?{warning:'A newer note updates this one: '+newer.map(n=>n.path).join(', ')+'. Teach that note if it holds the current answer.'}:{})};
   });}
+  // What the owner may want to close, merge or settle. Reads notes, calls no
+  // model and changes nothing.
+  cleanupList(raw:z.input<typeof cleanupListSchema>={},now=new Date()){return this.exclusive(async()=>{
+    const {limit,kind}=cleanupListSchema.parse(raw),items=await this.cleanupNow(now),kept=this.cleanup.kept();
+    const open=items.filter(i=>!kept.has(i.id)),chosen=open.filter(i=>!kind||i.kind===kind);
+    return {day:localDay(now),total:open.length,counts:Object.fromEntries(cleanupKinds.map(k=>[k,open.filter(i=>i.kind===k).length])),
+      kept:items.length-open.length,items:chosen.slice(0,limit),more:Math.max(0,chosen.length-limit)};
+  });}
+  // Remembers that the owner wants an entry left alone, or lists it again.
+  cleanupKeep(raw:z.input<typeof cleanupKeepSchema>,actor:string,now=new Date()){return this.exclusive(async()=>{
+    const {id,keep}=cleanupKeepSchema.parse(raw),item=(await this.cleanupNow(now)).find(i=>i.id===id);
+    if(!item)throw Error('That entry is not on the list. Call cleanup_list again.');
+    if(keep)this.cleanup.keep(item,actor);else this.cleanup.release(id);
+    return {status:keep?'kept':'listed',path:item.path};
+  });}
+  private async cleanupNow(now:Date){
+    if(this.intakePolicy)throw new RetentionDenied();
+    return cleanupItems((await this.index.refresh()).filter(n=>this.readable(n)),localDay(now));
+  }
   // Position of the taught note for a question, or null outside the first twenty.
   private lessonRank(question:string,path:string,plain=false):number|null{
     const at=this.index.rank([question],{plain}).slice(0,20).findIndex(r=>r.note.path===path);

@@ -1,7 +1,7 @@
 import type {Note,Source} from '../src/shared.ts';
 
 type Correction={edits:{find:string;replace:string}[];newer?:string;reason:string;source:Source;at:Date};
-const localDay=(at:Date)=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Manila',dateStyle:'short'}).format(at);
+export const localDay=(at:Date)=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Manila',dateStyle:'short'}).format(at);
 const wordsOf=(text:string)=>text.toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
 // Share of a note's words that an edit would drop, wherever they stood.
 function lost(before:string,after:string):number {

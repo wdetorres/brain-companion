@@ -23,6 +23,8 @@ Discover tools, call `brain_status`, and read `brain://policy`. If resources are
 
 Use `brain_status`, bounded `search`, `inspect` and `list_work` to examine the requested scope: missing provenance/metadata, unresolved links, conflicts, deferred work and sync observations. Follow a configured local diagnostic procedure when required for fuller coverage. Report exact paths and coverage gaps; bounded listings are not a whole-Brain audit.
 
+When the schema has `cleanup_list`, use it for finished projects, repeated notes, passed dates and old Inbox notes. Its entries are suggestions: report them as questions for the owner. Changing a note needs their yes to that entry. Call `cleanup_keep` only when they say to leave one as it is.
+
 Do not call `assess_memory`, `undo_memory`, `remember`, `claim_work`, `finish_work`, `review_memory`, `promote`, `suggest_connections` or `review_connection` during a read-only check. Suggestions persist state even before a link is accepted. Do not refresh caches, write logs/checkpoints or acknowledge source queues. Report findings without repairing them.
 
 ## Authorized link maintenance
